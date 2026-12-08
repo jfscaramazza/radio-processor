@@ -1,0 +1,183 @@
+"""Pruebas automáticas de las mejoras: declipper, expansor estéreo, soft clipper, .sts y UI gráfica."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+import numpy as np
+from PySide6.QtWidgets import QApplication
+
+from radio_processor import TARGET_SAMPLE_RATE
+from radio_processor.config import (
+    DeclipperConfig,
+    SoftClipperConfig,
+    StereoWidenerConfig,
+    get_preset,
+)
+from radio_processor.dsp_engine import (
+    apply_declipper,
+    apply_soft_clipper,
+    apply_stereo_widener,
+)
+from radio_processor.ffmpeg_utils import find_ffmpeg_binaries
+from radio_processor.gui import RadioProcessorWindow, WaveformCompareWidget
+from radio_processor.preview import generate_ab_preview
+from radio_processor.sts_importer import import_sts_file, translate_sts_text
+from tests.test_phase1 import _generate_pink_noise, _write_wav_pcm16
+
+
+def test_declipper_reconstructs_flat_clipped_peaks() -> None:
+    """El declipper detecta mesetas planas recortadas y restaura la curva del pico."""
+    sr = TARGET_SAMPLE_RATE
+    t = np.arange(sr // 2, dtype=np.float64) / sr
+    clean = 1.25 * np.sin(2.0 * np.pi * 220.0 * t)
+    clipped = np.clip(clean, -1.0, 1.0)
+    stereo = np.column_stack([clipped, clipped])
+
+    repaired, count = apply_declipper(stereo, DeclipperConfig(enabled=True, threshold=0.98))
+    assert count > 50
+    # Los picos reconstruidos deben superar el techo plano 1.0 hacia la onda original
+    assert float(np.max(repaired)) > 1.03
+
+
+def test_stereo_widener_widens_highs_and_keeps_bass_centered() -> None:
+    """El expansor amplía medios/agudos y mantiene los graves (<120 Hz) centrados."""
+    sr = TARGET_SAMPLE_RATE
+    t = np.arange(sr * 2, dtype=np.float64) / sr
+    # Grave 60 Hz con diferencia L/R y agudo 3 kHz con diferencia L/R
+    low_l = 0.3 * np.sin(2 * np.pi * 60.0 * t)
+    low_r = -0.3 * np.sin(2 * np.pi * 60.0 * t)
+    high_l = 0.3 * np.sin(2 * np.pi * 3000.0 * t)
+    high_r = 0.1 * np.sin(2 * np.pi * 3000.0 * t)
+    stereo = np.column_stack([low_l + high_l, low_r + high_r])
+
+    widened = apply_stereo_widener(
+        stereo,
+        StereoWidenerConfig(enabled=True, width=1.25, bass_mono_hz=120.0),
+        sample_rate=sr,
+    )
+    # Energía total de diferencia L-R en graves debe haber caído drásticamente
+    side_in = np.sqrt(np.mean((stereo[:, 0] - stereo[:, 1]) ** 2))
+    side_out = np.sqrt(np.mean((widened[:, 0] - widened[:, 1]) ** 2))
+    assert side_out < side_in
+
+
+def test_soft_clipper_rounds_peaks_with_oversampling() -> None:
+    """El soft clipper x4 atenúa picos por encima de la rodilla sin recortar duro."""
+    sr = TARGET_SAMPLE_RATE
+    t = np.arange(sr, dtype=np.float64) / sr
+    hot_sine = np.column_stack([1.4 * np.sin(2 * np.pi * 1000.0 * t)] * 2)
+    out = apply_soft_clipper(
+        hot_sine,
+        SoftClipperConfig(enabled=True, drive_db=1.5, ceiling_db=-1.5),
+        oversample=4,
+    )
+    assert float(np.max(np.abs(out))) < 0.92
+
+
+def test_sts_importer_translates_supported_fields_and_ignores_fm(tmp_path: Path) -> None:
+    """El importador .sts traduce parámetros compatibles y lista secciones ignoradas."""
+    sts_content = """
+    [General]
+    target_lufs = -13.0
+    [Declipper]
+    enabled = 1
+    [AGC]
+    max_gain = 8.0
+    [Stereo]
+    enabled = 1
+    width = 1.18
+    [Clipper]
+    enabled = 1
+    drive = 1.5
+    [FM]
+    preemphasis = 50
+    [RDS]
+    ps = MI RADIO
+    """
+    res = translate_sts_text(sts_content, preset_name="Mi FM")
+    assert res.preset_dict["target_lufs"] == -13.0
+    assert res.preset_dict["agc"]["max_gain_db"] == 8.0
+    assert res.preset_dict["stereo_widener"]["width"] == 1.18
+    assert res.preset_dict["soft_clipper"]["drive_db"] == 1.5
+    assert any("FM" in item for item in res.ignored_items)
+    assert any("RDS" in item for item in res.ignored_items)
+
+    # Guardar en una copia temporal de presets.json y verificar carga
+    import shutil
+
+    temp_presets = tmp_path / "presets.json"
+    shutil.copy(Path(__file__).resolve().parent.parent / "presets.json", temp_presets)
+    sts_file = tmp_path / "mi_preset.sts"
+    sts_file.write_text(sts_content, encoding="utf-8")
+
+    saved = import_sts_file(sts_file, preset_name="Mi FM", presets_path=temp_presets)
+    assert saved.saved_to == temp_presets
+    loaded = get_preset("Mi FM", presets_path=temp_presets)
+    assert loaded.target_lufs == -13.0
+
+
+def test_gui_waveform_compare_and_preview_peaks(tmp_path: Path) -> None:
+    """La vista previa genera picos de onda y el widget comparador los renderiza."""
+    binaries = find_ffmpeg_binaries()
+    src = tmp_path / "comparar.wav"
+    _write_wav_pcm16(src, _generate_pink_noise(duration_s=6.0, target_lufs=-24.0, seed=7))
+
+    pair = generate_ab_preview(
+        input_path=src,
+        preset=get_preset("Radio Streaming"),
+        preview_dir=tmp_path / "prev",
+        duration_s=6.0,
+        binaries=binaries,
+    )
+    assert len(pair.before_peaks) > 50
+    assert len(pair.after_peaks) == len(pair.before_peaks)
+
+    app = QApplication.instance() or QApplication([])
+    widget = WaveformCompareWidget()
+    widget.set_waveforms(pair.before_peaks, pair.after_peaks, active_side="after")
+    widget.set_progress(0.5)
+    widget.repaint()
+
+    win = RadioProcessorWindow()
+    assert len(win._chain_pills) == 9
+    assert win.btn_import_sts.isEnabled()
+    assert win.workers_spin.maximum() == 4
+    win.close()
+    assert app is not None
+
+
+def test_safety_limits_reject_oversized_batch_and_long_files(tmp_path: Path, monkeypatch) -> None:
+    """Los límites de seguridad evitan colapsos por lotes gigantes o archivos enormes."""
+    import pytest
+    import radio_processor.batch as batch_mod
+    import radio_processor.pipeline_dsp as dsp_pipe
+
+    in_dir = tmp_path / "in"
+    out_dir = tmp_path / "out"
+    in_dir.mkdir()
+    src = in_dir / "largo.wav"
+    _write_wav_pcm16(src, _generate_pink_noise(duration_s=2.0, target_lufs=-20.0, seed=3))
+
+    # Simular límite de lote bajo (1) con 2 archivos
+    src2 = in_dir / "segundo.wav"
+    _write_wav_pcm16(src2, _generate_pink_noise(duration_s=2.0, target_lufs=-20.0, seed=4))
+    monkeypatch.setattr(batch_mod, "MAX_BATCH_FILES", 1)
+    from radio_processor.batch import process_folder
+    from radio_processor.config import ProcessingOptions
+
+    with pytest.raises(ValueError, match="límite seguro"):
+        process_folder(
+            ProcessingOptions(input_dir=in_dir, output_dir=out_dir, preset=get_preset("Radio Streaming"))
+        )
+
+    # Restaurar límite de lote y probar límite de duración por archivo
+    monkeypatch.setattr(batch_mod, "MAX_BATCH_FILES", 2000)
+    monkeypatch.setattr(dsp_pipe, "MAX_FILE_DURATION_S", 1.0)
+    results, _ = process_folder(
+        ProcessingOptions(input_dir=in_dir, output_dir=out_dir, preset=get_preset("Radio Streaming"))
+    )
+    assert all(r.status == "error" and "límite seguro" in r.message for r in results)

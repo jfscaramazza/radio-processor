@@ -1,0 +1,19 @@
+altgraph==0.17.5
+iniconfig==2.3.1
+macholib==1.16.4 ; sys_platform == "darwin"
+mutagen==1.48.1
+numpy==2.4.6
+packaging==26.4
+pluggy==1.7.0
+Pygments==2.21.0
+pyinstaller==6.22.3
+pyinstaller-hooks-contrib==2026.11
+pyloudnorm==0.2.0
+PySide6==6.12.1
+PySide6_Addons==6.12.1
+PySide6_Essentials==6.12.1
+PySide6_Pdf==6.12.1.140
+PySide6_WebEngine==6.12.1.140
+pytest==9.2.0
+scipy==1.17.1
+shiboken6==6.12.1

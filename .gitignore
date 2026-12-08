@@ -1,0 +1,18 @@
+# Entornos y cachés Python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+
+# Artefactos de compilación locales
+build/
+dist/
+bin/
+
+# Sistema operativo
+.DS_Store
+Thumbs.db
+
+# Carpetas de pruebas locales del usuario (no subir música privada)
+TEST/

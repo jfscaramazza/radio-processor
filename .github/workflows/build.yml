@@ -1,0 +1,99 @@
+name: Build Installers (macOS & Windows)
+
+on:
+  push:
+    branches: [main, master]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install FFmpeg
+        run: brew install ffmpeg
+
+      - name: Install Python dependencies
+        run: |
+          python -m venv .venv
+          .venv/bin/pip install --upgrade pip
+          .venv/bin/pip install -r requirements.txt
+
+      - name: Run automated tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: .venv/bin/pytest -v
+
+      - name: Build macOS app bundle
+        run: |
+          chmod +x scripts/build_macos.sh
+          ./scripts/build_macos.sh
+
+      - name: Archive macOS bundle
+        run: |
+          cd dist
+          ditto -c -k --sequesterRsrc --keepParent RadioProcessor.app RadioProcessor-macOS.zip
+
+      - name: Upload macOS artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: RadioProcessor-macOS
+          path: dist/RadioProcessor-macOS.zip
+
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build Windows executable with FFmpeg
+        shell: pwsh
+        run: .\scripts\build_windows.ps1
+
+      - name: Run automated tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: .\.venv\Scripts\pytest.exe -v
+
+      - name: Archive Windows bundle
+        shell: pwsh
+        run: Compress-Archive -Path dist\RadioProcessor -DestinationPath dist\RadioProcessor-Windows.zip -Force
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: RadioProcessor-Windows
+          path: dist/RadioProcessor-Windows.zip
+
+  release:
+    needs: [build-macos, build-windows]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            release-artifacts/RadioProcessor-macOS/RadioProcessor-macOS.zip
+            release-artifacts/RadioProcessor-Windows/RadioProcessor-Windows.zip
