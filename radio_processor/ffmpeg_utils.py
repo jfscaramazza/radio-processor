@@ -41,6 +41,8 @@ def _ffmpeg_supports_loudnorm(ffmpeg_bin: Path) -> bool:
             [str(ffmpeg_bin), "-hide_banner", "-filters"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=False,
             timeout=15,
         )
@@ -142,7 +144,14 @@ def probe_audio(path: Path, ffprobe_bin: Path) -> AudioInfo:
         "-show_streams",
         str(path),
     ]
-    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    proc = subprocess.run(
+        cmd,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
     if proc.returncode != 0:
         raise RuntimeError(f"ffprobe falló al leer {path.name}: {proc.stderr.strip()}")
 

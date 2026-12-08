@@ -21,8 +21,15 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install FFmpeg
-        run: brew install ffmpeg
+      - name: Install static FFmpeg (arm64) into bin/
+        run: |
+          mkdir -p bin
+          curl -fL "https://ffmpeg.martin-riedl.de/redirect/latest/macos/arm64/release/ffmpeg.zip" -o /tmp/ffmpeg.zip
+          curl -fL "https://ffmpeg.martin-riedl.de/redirect/latest/macos/arm64/release/ffprobe.zip" -o /tmp/ffprobe.zip
+          unzip -o /tmp/ffmpeg.zip -d bin/
+          unzip -o /tmp/ffprobe.zip -d bin/
+          chmod +x bin/ffmpeg bin/ffprobe
+          ./bin/ffmpeg -version | head -n 2
 
       - name: Install Python dependencies
         run: |

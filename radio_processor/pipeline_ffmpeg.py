@@ -145,7 +145,14 @@ def _metadata_cli_args(meta: TrackMetadata, preset_name: str) -> list[str]:
 
 
 def _run_ffmpeg(cmd: list[str], context: str) -> subprocess.CompletedProcess[str]:
-    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    proc = subprocess.run(
+        cmd,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
     if proc.returncode != 0:
         tail = "\n".join(proc.stderr.strip().splitlines()[-8:])
         raise RuntimeError(f"FFmpeg falló durante {context}:\n{tail}")
