@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "radio-processor"
-version = "1.0.0"
+version = "1.1.0"
 description = "Procesador offline por lotes estilo Stereo Tool para radio por streaming."
 requires-python = ">=3.11"
 dependencies = [

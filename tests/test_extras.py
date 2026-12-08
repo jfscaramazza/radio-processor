@@ -181,3 +181,43 @@ def test_safety_limits_reject_oversized_batch_and_long_files(tmp_path: Path, mon
         ProcessingOptions(input_dir=in_dir, output_dir=out_dir, preset=get_preset("Radio Streaming"))
     )
     assert all(r.status == "error" and "límite seguro" in r.message for r in results)
+
+
+def test_quick_tuning_controls_and_custom_preset_save(tmp_path: Path) -> None:
+    """Los controles rápidos ajustan LUFS/EQ/Estéreo y permiten guardar un preset nuevo."""
+    import shutil
+    from radio_processor.config import build_tuned_preset, save_custom_preset
+
+    temp_presets = tmp_path / "presets.json"
+    shutil.copy(Path(__file__).resolve().parent.parent / "presets.json", temp_presets)
+
+    base = get_preset("Radio Streaming", presets_path=temp_presets)
+    tuned = build_tuned_preset(
+        base,
+        target_lufs=-13.0,
+        bass_trim_db=2.0,
+        treble_trim_db=-1.0,
+        stereo_width=1.25,
+        soft_clipper_enabled=False,
+    )
+    assert tuned.target_lufs == -13.0
+    assert tuned.eq.low_shelf.gain_db == base.eq.low_shelf.gain_db + 2.0
+    assert tuned.eq.high_shelf.gain_db == base.eq.high_shelf.gain_db - 1.0
+    assert tuned.stereo_widener.width == 1.25
+    assert tuned.soft_clipper.enabled is False
+
+    save_custom_preset("Mi Sonido", tuned, presets_path=temp_presets)
+    reloaded = get_preset("Mi Sonido", presets_path=temp_presets)
+    assert reloaded.target_lufs == -13.0
+    assert reloaded.eq.low_shelf.gain_db == tuned.eq.low_shelf.gain_db
+
+    app = QApplication.instance() or QApplication([])
+    win = RadioProcessorWindow(presets_path=temp_presets)
+    win.bass_slider.setValue(4)  # +2.0 dB
+    win.lufs_spin.setValue(-12.5)
+    eff = win._effective_preset()
+    assert eff is not None
+    assert eff.target_lufs == -12.5
+    assert eff.eq.low_shelf.gain_db == base.eq.low_shelf.gain_db + 2.0
+    win.close()
+    assert app is not None

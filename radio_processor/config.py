@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field, replace
 import json
+import shutil
 import sys
-from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -311,3 +312,111 @@ def get_preset(name: str | None = None, presets_path: Path | None = None) -> Pre
 
     available = ", ".join(presets.keys())
     raise KeyError(f"Preset desconocido '{name}'. Presets disponibles: {available}")
+
+
+def build_tuned_preset(
+    base: Preset,
+    *,
+    target_lufs: float,
+    bass_trim_db: float = 0.0,
+    treble_trim_db: float = 0.0,
+    stereo_width: float = 1.0,
+    soft_clipper_enabled: bool = True,
+) -> Preset:
+    """Devuelve una copia del preset ajustada con los controles rápidos de la interfaz."""
+    new_low_shelf = replace(
+        base.eq.low_shelf,
+        gain_db=round(base.eq.low_shelf.gain_db + bass_trim_db, 2),
+    )
+    new_high_shelf = replace(
+        base.eq.high_shelf,
+        gain_db=round(base.eq.high_shelf.gain_db + treble_trim_db, 2),
+    )
+    new_eq = replace(base.eq, low_shelf=new_low_shelf, high_shelf=new_high_shelf)
+    new_widener = replace(
+        base.stereo_widener,
+        enabled=abs(stereo_width - 1.0) > 1e-3,
+        width=round(stereo_width, 2),
+    )
+    new_clipper = replace(
+        base.soft_clipper,
+        enabled=soft_clipper_enabled,
+        drive_db=base.soft_clipper.drive_db if base.soft_clipper.drive_db > 0 else (1.0 if soft_clipper_enabled else 0.0),
+    )
+    return replace(
+        base,
+        target_lufs=round(target_lufs, 1),
+        eq=new_eq,
+        stereo_widener=new_widener,
+        soft_clipper=new_clipper,
+    )
+
+
+def ensure_editable_presets_file(presets_path: Path | None = None) -> Path:
+    """Garantiza que exista un presets.json editable junto al ejecutable/app."""
+    if presets_path is not None:
+        return presets_path
+    current = get_default_presets_path()
+    if getattr(sys, "frozen", False):
+        exe_dir = Path(sys.executable).resolve().parent
+        target = (
+            exe_dir.parents[2].parent / "presets.json"
+            if sys.platform == "darwin" and len(exe_dir.parents) >= 3
+            else exe_dir / "presets.json"
+        )
+        if not target.is_file() and current.is_file():
+            shutil.copy2(current, target)
+        if target.is_file():
+            return target
+    return current
+
+
+def save_custom_preset(
+    name: str,
+    preset: Preset,
+    presets_path: Path | None = None,
+) -> Path:
+    """Guarda un preset personalizado en presets.json."""
+    dest = ensure_editable_presets_file(presets_path)
+    with dest.open("r", encoding="utf-8") as fh:
+        payload = json.load(fh)
+
+    raw = dict(preset.raw_data) if preset.raw_data else {}
+    raw["description"] = f"Personalizado a partir de {preset.name}."
+    raw["target_lufs"] = preset.target_lufs
+    raw["true_peak_dbtp"] = preset.true_peak_dbtp
+    raw["lra_target"] = preset.lra_target
+    raw["highpass_hz"] = preset.highpass_hz
+    raw["lowpass_hz"] = preset.lowpass_hz
+    raw["eq"] = {
+        "low_shelf": {
+            "freq": preset.eq.low_shelf.freq,
+            "gain_db": preset.eq.low_shelf.gain_db,
+            "q": preset.eq.low_shelf.q,
+        },
+        "peaking": [
+            {"freq": b.freq, "gain_db": b.gain_db, "q": b.q}
+            for b in preset.eq.peaking
+        ],
+        "high_shelf": {
+            "freq": preset.eq.high_shelf.freq,
+            "gain_db": preset.eq.high_shelf.gain_db,
+            "q": preset.eq.high_shelf.q,
+        },
+    }
+    raw["stereo_widener"] = {
+        "enabled": preset.stereo_widener.enabled,
+        "width": preset.stereo_widener.width,
+        "bass_mono_hz": preset.stereo_widener.bass_mono_hz,
+    }
+    raw["soft_clipper"] = {
+        "enabled": preset.soft_clipper.enabled,
+        "drive_db": preset.soft_clipper.drive_db,
+        "ceiling_db": preset.soft_clipper.ceiling_db,
+    }
+
+    payload.setdefault("presets", {})[name] = raw
+    with dest.open("w", encoding="utf-8") as fh:
+        json.dump(payload, fh, indent=2, ensure_ascii=False)
+        fh.write("\n")
+    return dest

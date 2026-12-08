@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
     QComboBox,
+    QDoubleSpinBox,
     QFileDialog,
     QFrame,
     QGridLayout,
@@ -28,6 +29,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QProgressBar,
     QPushButton,
+    QSlider,
     QSpinBox,
     QTableWidget,
     QTableWidgetItem,
@@ -43,7 +45,16 @@ from . import (
     __version__,
 )
 from .batch import discover_audio_files, process_folder
-from .config import FileResult, Preset, ProcessingOptions, get_assets_dir, load_presets
+from .config import (
+    FileResult,
+    Preset,
+    ProcessingOptions,
+    build_tuned_preset,
+    ensure_editable_presets_file,
+    get_assets_dir,
+    load_presets,
+    save_custom_preset,
+)
 from .ffmpeg_utils import find_ffmpeg_binaries
 from .preview import PreviewPair, generate_ab_preview
 from .sts_importer import import_sts_file
@@ -444,15 +455,22 @@ class RadioProcessorWindow(QMainWindow):
         self.btn_import_sts.clicked.connect(self._import_sts_preset)
         cfg_grid.addWidget(self.btn_import_sts, 2, 2)
 
-        self.btn_reload_presets = QPushButton("Recargar JSON")
-        self.btn_reload_presets.clicked.connect(self._reload_presets)
-        cfg_grid.addWidget(self.btn_reload_presets, 2, 3)
+        self.btn_edit_json = QPushButton("Abrir JSON")
+        self.btn_edit_json.setToolTip("Abre presets.json en tu editor de texto")
+        self.btn_edit_json.clicked.connect(self._open_presets_json)
+        cfg_grid.addWidget(self.btn_edit_json, 2, 3)
 
-        cfg_grid.addWidget(QLabel("Formato:"), 2, 4)
+        self.btn_reload_presets = QPushButton("Recargar")
+        self.btn_reload_presets.clicked.connect(self._reload_presets)
+        cfg_grid.addWidget(self.btn_reload_presets, 2, 4)
+
+        format_row = QHBoxLayout()
+        format_row.addWidget(QLabel("Formato:"))
         self.format_combo = QComboBox()
         for label, value in _OUTPUT_FORMATS:
             self.format_combo.addItem(label, value)
-        cfg_grid.addWidget(self.format_combo, 2, 5)
+        format_row.addWidget(self.format_combo)
+        cfg_grid.addLayout(format_row, 2, 5)
 
         self.preset_desc_label = QLabel("")
         self.preset_desc_label.setStyleSheet("color: #94a3b8; font-size: 12px;")
@@ -480,6 +498,62 @@ class RadioProcessorWindow(QMainWindow):
         chain_row.addStretch(1)
         cfg_grid.addLayout(chain_row, 4, 1, 1, 5)
 
+        # Controles visuales de ajuste rápido sobre el preset
+        tune_row = QHBoxLayout()
+        tune_row.setSpacing(10)
+
+        tune_row.addWidget(QLabel("Volumen (LUFS):"))
+        self.lufs_spin = QDoubleSpinBox()
+        self.lufs_spin.setRange(-18.0, -10.0)
+        self.lufs_spin.setSingleStep(0.5)
+        self.lufs_spin.setDecimals(1)
+        self.lufs_spin.valueChanged.connect(self._on_tuning_changed)
+        tune_row.addWidget(self.lufs_spin)
+
+        tune_row.addWidget(QLabel("Graves:"))
+        self.bass_slider = QSlider(Qt.Orientation.Horizontal)
+        self.bass_slider.setRange(-8, 8)  # pasos de 0.5 dB -> -4.0 a +4.0 dB
+        self.bass_slider.setFixedWidth(85)
+        self.bass_slider.valueChanged.connect(self._on_tuning_changed)
+        tune_row.addWidget(self.bass_slider)
+        self.bass_val_lbl = QLabel("+0.0 dB")
+        self.bass_val_lbl.setMinimumWidth(52)
+        tune_row.addWidget(self.bass_val_lbl)
+
+        tune_row.addWidget(QLabel("Brillo:"))
+        self.treble_slider = QSlider(Qt.Orientation.Horizontal)
+        self.treble_slider.setRange(-8, 8)
+        self.treble_slider.setFixedWidth(85)
+        self.treble_slider.valueChanged.connect(self._on_tuning_changed)
+        tune_row.addWidget(self.treble_slider)
+        self.treble_val_lbl = QLabel("+0.0 dB")
+        self.treble_val_lbl.setMinimumWidth(52)
+        tune_row.addWidget(self.treble_val_lbl)
+
+        tune_row.addWidget(QLabel("Estéreo:"))
+        self.stereo_slider = QSlider(Qt.Orientation.Horizontal)
+        self.stereo_slider.setRange(80, 135)
+        self.stereo_slider.setFixedWidth(85)
+        self.stereo_slider.valueChanged.connect(self._on_tuning_changed)
+        tune_row.addWidget(self.stereo_slider)
+        self.stereo_val_lbl = QLabel("100%")
+        self.stereo_val_lbl.setMinimumWidth(40)
+        tune_row.addWidget(self.stereo_val_lbl)
+
+        self.chk_clipper = QCheckBox("Soft Clip")
+        self.chk_clipper.toggled.connect(self._on_tuning_changed)
+        tune_row.addWidget(self.chk_clipper)
+
+        self.btn_reset_tune = QPushButton("Restablecer")
+        self.btn_reset_tune.clicked.connect(self._reset_tuning_to_preset)
+        tune_row.addWidget(self.btn_reset_tune)
+
+        self.btn_save_preset = QPushButton("Guardar preset...")
+        self.btn_save_preset.clicked.connect(self._save_custom_preset)
+        tune_row.addWidget(self.btn_save_preset)
+
+        cfg_grid.addLayout(tune_row, 5, 0, 1, 6)
+
         opts_row = QHBoxLayout()
         self.chk_suffix = QCheckBox(f"Agregar sufijo {DEFAULT_SUFFIX}")
         self.chk_recursive = QCheckBox("Incluir subcarpetas")
@@ -496,7 +570,7 @@ class RadioProcessorWindow(QMainWindow):
             f"Máximo {MAX_PARALLEL_WORKERS} archivos simultáneos para proteger la memoria RAM"
         )
         opts_row.addWidget(self.workers_spin)
-        cfg_grid.addLayout(opts_row, 5, 0, 1, 6)
+        cfg_grid.addLayout(opts_row, 6, 0, 1, 6)
 
         root.addWidget(cfg_group)
 
@@ -740,10 +814,113 @@ class RadioProcessorWindow(QMainWindow):
         if not preset:
             self.preset_desc_label.setText("")
             return
-        self.preset_desc_label.setText(
-            f"Objetivo: {preset.target_lufs:.1f} LUFS | Techo: {preset.true_peak_dbtp:.1f} dBTP — {preset.description}"
+        self._sync_tuning_controls_from_preset(preset)
+        effective = self._effective_preset()
+        if effective:
+            self.preset_desc_label.setText(
+                f"Objetivo: {effective.target_lufs:.1f} LUFS | Techo: {effective.true_peak_dbtp:.1f} dBTP — {preset.description}"
+            )
+            self._update_chain_pills(effective)
+
+    def _sync_tuning_controls_from_preset(self, preset: Preset) -> None:
+        widgets = (
+            self.lufs_spin,
+            self.bass_slider,
+            self.treble_slider,
+            self.stereo_slider,
+            self.chk_clipper,
         )
-        self._update_chain_pills(preset)
+        for w in widgets:
+            w.blockSignals(True)
+        self.lufs_spin.setValue(preset.target_lufs)
+        self.bass_slider.setValue(0)
+        self.treble_slider.setValue(0)
+        width_pct = int(round(preset.stereo_widener.width * 100)) if preset.stereo_widener.enabled else 100
+        self.stereo_slider.setValue(max(80, min(135, width_pct)))
+        self.chk_clipper.setChecked(preset.soft_clipper.enabled)
+        for w in widgets:
+            w.blockSignals(False)
+        self._refresh_tuning_labels()
+
+    def _refresh_tuning_labels(self) -> None:
+        bass_db = self.bass_slider.value() * 0.5
+        treble_db = self.treble_slider.value() * 0.5
+        self.bass_val_lbl.setText(f"{bass_db:+.1f} dB")
+        self.treble_val_lbl.setText(f"{treble_db:+.1f} dB")
+        self.stereo_val_lbl.setText(f"{self.stereo_slider.value()}%")
+
+    def _on_tuning_changed(self) -> None:
+        self._refresh_tuning_labels()
+        effective = self._effective_preset()
+        if effective:
+            self._update_chain_pills(effective)
+            base = self._presets.get(self.preset_combo.currentText())
+            desc = base.description if base else ""
+            self.preset_desc_label.setText(
+                f"Objetivo: {effective.target_lufs:.1f} LUFS | Techo: {effective.true_peak_dbtp:.1f} dBTP — {desc}"
+            )
+
+    def _reset_tuning_to_preset(self) -> None:
+        preset = self._presets.get(self.preset_combo.currentText())
+        if preset:
+            self._sync_tuning_controls_from_preset(preset)
+            self._on_tuning_changed()
+
+    def _effective_preset(self) -> Preset | None:
+        base = self._presets.get(self.preset_combo.currentText())
+        if base is None:
+            return None
+        return build_tuned_preset(
+            base,
+            target_lufs=self.lufs_spin.value(),
+            bass_trim_db=self.bass_slider.value() * 0.5,
+            treble_trim_db=self.treble_slider.value() * 0.5,
+            stereo_width=self.stereo_slider.value() / 100.0,
+            soft_clipper_enabled=self.chk_clipper.isChecked(),
+        )
+
+    def _tuning_signature(self) -> str:
+        return (
+            f"{self.preset_combo.currentText()}|"
+            f"{self.lufs_spin.value():.1f}|"
+            f"{self.bass_slider.value()}|"
+            f"{self.treble_slider.value()}|"
+            f"{self.stereo_slider.value()}|"
+            f"{int(self.chk_clipper.isChecked())}"
+        )
+
+    def _open_presets_json(self) -> None:
+        try:
+            path = ensure_editable_presets_file(self._presets_path)
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+        except Exception as exc:
+            QMessageBox.warning(self, "Error al abrir presets.json", str(exc))
+
+    def _save_custom_preset(self) -> None:
+        effective = self._effective_preset()
+        if effective is None:
+            return
+        name, ok = QInputDialog.getText(
+            self,
+            "Guardar preset personalizado",
+            "Nombre del nuevo preset:",
+            text=f"{effective.name} Custom",
+        )
+        if not ok or not name.strip():
+            return
+        clean_name = name.strip()
+        try:
+            saved_path = save_custom_preset(clean_name, effective, presets_path=self._presets_path)
+        except Exception as exc:
+            QMessageBox.critical(self, "Error al guardar preset", str(exc))
+            return
+        self._reload_presets()
+        self.preset_combo.setCurrentText(clean_name)
+        QMessageBox.information(
+            self,
+            "Preset guardado",
+            f"Preset '{clean_name}' guardado en:\n{saved_path}",
+        )
 
     def _choose_input_dir(self) -> None:
         folder = QFileDialog.getExistingDirectory(self, "Seleccionar carpeta de entrada")
@@ -807,7 +984,15 @@ class RadioProcessorWindow(QMainWindow):
         self.output_edit.setEnabled(not running)
         self.preset_combo.setEnabled(not running)
         self.btn_import_sts.setEnabled(not running)
+        self.btn_edit_json.setEnabled(not running)
         self.btn_reload_presets.setEnabled(not running)
+        self.lufs_spin.setEnabled(not running)
+        self.bass_slider.setEnabled(not running)
+        self.treble_slider.setEnabled(not running)
+        self.stereo_slider.setEnabled(not running)
+        self.chk_clipper.setEnabled(not running)
+        self.btn_reset_tune.setEnabled(not running)
+        self.btn_save_preset.setEnabled(not running)
         self.format_combo.setEnabled(not running)
         self.chk_suffix.setEnabled(not running)
         self.chk_recursive.setEnabled(not running)
@@ -842,8 +1027,7 @@ class RadioProcessorWindow(QMainWindow):
             )
             return
 
-        preset_name = self.preset_combo.currentText()
-        preset = self._presets.get(preset_name)
+        preset = self._effective_preset()
         if not preset:
             QMessageBox.warning(self, "Preset inválido", "Selecciona un preset válido.")
             return
@@ -978,8 +1162,8 @@ class RadioProcessorWindow(QMainWindow):
         self.btn_listen_before.setEnabled(has_sel)
         self.btn_listen_after.setEnabled(has_sel)
         if path is not None:
-            preset_name = self.preset_combo.currentText()
-            cached = self._preview_cache.get((str(path), preset_name))
+            sig = self._tuning_signature()
+            cached = self._preview_cache.get((str(path), sig))
             if cached:
                 self.waveform_widget.set_waveforms(cached.before_peaks, cached.after_peaks)
             else:
@@ -989,12 +1173,11 @@ class RadioProcessorWindow(QMainWindow):
         path = self._selected_audio_path()
         if path is None:
             return
-        preset_name = self.preset_combo.currentText()
-        preset = self._presets.get(preset_name)
+        preset = self._effective_preset()
         if preset is None:
             return
 
-        cache_key = (str(path), preset_name)
+        cache_key = (str(path), self._tuning_signature())
         cached = self._preview_cache.get(cache_key)
         if cached is not None:
             self._start_playback(cached, side)
@@ -1029,11 +1212,11 @@ class RadioProcessorWindow(QMainWindow):
 
     def _on_preview_ready(self, path_str: str, pair: PreviewPair) -> None:
         self._cleanup_preview_thread()
-        preset_name = self.preset_combo.currentText()
+        sig = self._tuning_signature()
         if len(self._preview_cache) >= MAX_PREVIEW_CACHE:
             oldest_key = next(iter(self._preview_cache))
             self._preview_cache.pop(oldest_key, None)
-        self._preview_cache[(path_str, preset_name)] = pair
+        self._preview_cache[(path_str, sig)] = pair
         self._on_table_selection_changed()
         side = self._pending_preview_side or "after"
         self._pending_preview_side = None

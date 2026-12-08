@@ -86,7 +86,7 @@ if sys.platform == "darwin":
         info_plist={
             "CFBundleName": "Radio Processor",
             "CFBundleDisplayName": "Radio Processor",
-            "CFBundleShortVersionString": "1.0.0",
+            "CFBundleShortVersionString": "1.1.0",
             "NSHighResolutionCapable": True,
         },
     )
