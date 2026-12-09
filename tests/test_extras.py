@@ -150,6 +150,67 @@ def test_gui_waveform_compare_and_preview_peaks(tmp_path: Path) -> None:
     assert app is not None
 
 
+def test_selective_folder_processing_and_spectrum_analyzer(tmp_path: Path, monkeypatch) -> None:
+    """Permite procesar solo las canciones marcadas y genera el espectro acústico por canción."""
+    from PySide6.QtCore import QCoreApplication, Qt
+    from PySide6.QtWidgets import QMessageBox
+    from radio_processor.gui import SpectrumAnalyzerWidget
+
+    monkeypatch.setattr(QMessageBox, "information", lambda *args, **kwargs: QMessageBox.StandardButton.Ok)
+    monkeypatch.setattr(QMessageBox, "warning", lambda *args, **kwargs: QMessageBox.StandardButton.Ok)
+
+    binaries = find_ffmpeg_binaries()
+    in_dir = tmp_path / "in"
+    out_dir = tmp_path / "out"
+    in_dir.mkdir()
+
+    song_a = in_dir / "tema_1.wav"
+    song_b = in_dir / "tema_2.wav"
+    _write_wav_pcm16(song_a, _generate_pink_noise(duration_s=5.0, target_lufs=-24.0, seed=10))
+    _write_wav_pcm16(song_b, _generate_pink_noise(duration_s=5.0, target_lufs=-22.0, seed=20))
+
+    # Verificar espectro acústico Antes/Después
+    pair = generate_ab_preview(
+        input_path=song_a,
+        preset=get_preset("Radio Streaming"),
+        preview_dir=tmp_path / "prev",
+        duration_s=5.0,
+        binaries=binaries,
+    )
+    assert len(pair.before_spectrum) == 48
+    assert len(pair.after_spectrum) == 48
+    assert all(-60.0 <= v <= 0.0 for v in pair.before_spectrum)
+    assert all(-60.0 <= v <= 0.0 for v in pair.after_spectrum)
+
+    app = QApplication.instance() or QApplication([])
+    spec_widget = SpectrumAnalyzerWidget()
+    spec_widget.set_spectra(pair.before_spectrum, pair.after_spectrum)
+    spec_widget.repaint()
+
+    # Verificar selección parcial en la tabla: desmarcar tema_2.wav
+    win = RadioProcessorWindow()
+    win.input_edit.setText(str(in_dir))
+    win.output_edit.setText(str(out_dir))
+    win._scan_input_folder()
+
+    assert win.table.rowCount() == 2
+    win.table.item(1, 0).setCheckState(Qt.CheckState.Unchecked)
+    assert "1" in win.btn_process.text()
+
+    win._start_processing()
+    for _ in range(300):
+        QCoreApplication.processEvents()
+        if win._batch_thread is None and win.btn_process.isEnabled():
+            break
+        app.thread().msleep(50)
+
+    assert win.table.item(0, 1).text() == "listo"
+    assert win.table.item(1, 1).text() == "pendiente"
+    assert (out_dir / "tema_1.wav").is_file()
+    assert not (out_dir / "tema_2.wav").exists()
+    win.close()
+
+
 def test_safety_limits_reject_oversized_batch_and_long_files(tmp_path: Path, monkeypatch) -> None:
     """Los límites de seguridad evitan colapsos por lotes gigantes o archivos enormes."""
     import pytest
@@ -221,3 +282,64 @@ def test_quick_tuning_controls_and_custom_preset_save(tmp_path: Path) -> None:
     assert eff.eq.low_shelf.gain_db == base.eq.low_shelf.gain_db + 2.0
     win.close()
     assert app is not None
+
+
+def test_selective_folder_processing_and_spectrum_analyzer(tmp_path: Path, monkeypatch) -> None:
+    """Permite procesar solo las canciones marcadas y genera el espectro acústico por canción."""
+    from PySide6.QtCore import QCoreApplication, Qt
+    from PySide6.QtWidgets import QMessageBox
+    from radio_processor.gui import SpectrumAnalyzerWidget
+
+    monkeypatch.setattr(QMessageBox, "information", lambda *args, **kwargs: QMessageBox.StandardButton.Ok)
+    monkeypatch.setattr(QMessageBox, "warning", lambda *args, **kwargs: QMessageBox.StandardButton.Ok)
+
+    binaries = find_ffmpeg_binaries()
+    in_dir = tmp_path / "in"
+    out_dir = tmp_path / "out"
+    in_dir.mkdir()
+
+    song_a = in_dir / "tema_1.wav"
+    song_b = in_dir / "tema_2.wav"
+    _write_wav_pcm16(song_a, _generate_pink_noise(duration_s=5.0, target_lufs=-24.0, seed=10))
+    _write_wav_pcm16(song_b, _generate_pink_noise(duration_s=5.0, target_lufs=-22.0, seed=20))
+
+    # Verificar espectro acústico Antes/Después
+    pair = generate_ab_preview(
+        input_path=song_a,
+        preset=get_preset("Radio Streaming"),
+        preview_dir=tmp_path / "prev",
+        duration_s=5.0,
+        binaries=binaries,
+    )
+    assert len(pair.before_spectrum) == 48
+    assert len(pair.after_spectrum) == 48
+    assert all(-60.0 <= v <= 0.0 for v in pair.before_spectrum)
+    assert all(-60.0 <= v <= 0.0 for v in pair.after_spectrum)
+
+    app = QApplication.instance() or QApplication([])
+    spec_widget = SpectrumAnalyzerWidget()
+    spec_widget.set_spectra(pair.before_spectrum, pair.after_spectrum)
+    spec_widget.repaint()
+
+    # Verificar selección parcial en la tabla: desmarcar tema_2.wav
+    win = RadioProcessorWindow()
+    win.input_edit.setText(str(in_dir))
+    win.output_edit.setText(str(out_dir))
+    win._scan_input_folder()
+
+    assert win.table.rowCount() == 2
+    win.table.item(1, 0).setCheckState(Qt.CheckState.Unchecked)
+    assert "1" in win.btn_process.text()
+
+    win._start_processing()
+    for _ in range(300):
+        QCoreApplication.processEvents()
+        if win._batch_thread is None and win.btn_process.isEnabled():
+            break
+        app.thread().msleep(50)
+
+    assert win.table.item(0, 1).text() == "listo"
+    assert win.table.item(1, 1).text() == "pendiente"
+    assert (out_dir / "tema_1.wav").is_file()
+    assert not (out_dir / "tema_2.wav").exists()
+    win.close()

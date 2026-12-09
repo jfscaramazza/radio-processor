@@ -1,15 +1,26 @@
-"""Interfaz gráfica moderna en PySide6 con logo, cadena visual, importador .sts y comparador de onda A/B."""
+"""Interfaz gráfica moderna en PySide6 con selección por archivo, comparador de onda y analizador de espectro acústico."""
 
 from __future__ import annotations
 
+import math
 import os
 import sys
 import tempfile
 import threading
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QRectF, Qt, QThread, QUrl, Signal
-from PySide6.QtGui import QColor, QDesktopServices, QIcon, QPainter, QPen, QPixmap
+from PySide6.QtCore import QObject, QPointF, QRectF, Qt, QThread, QUrl, Signal
+from PySide6.QtGui import (
+    QColor,
+    QDesktopServices,
+    QFont,
+    QIcon,
+    QLinearGradient,
+    QPainter,
+    QPainterPath,
+    QPen,
+    QPixmap,
+)
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PySide6.QtWidgets import (
     QApplication,
@@ -31,6 +42,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSlider,
     QSpinBox,
+    QSplitter,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -42,6 +54,7 @@ from . import (
     MAX_BATCH_FILES,
     MAX_PARALLEL_WORKERS,
     MAX_PREVIEW_CACHE,
+    SUPPORTED_INPUT_EXTENSIONS,
     __version__,
 )
 from .batch import discover_audio_files, process_folder
@@ -76,79 +89,99 @@ _STATUS_COLORS: dict[str, tuple[str, str]] = {
 
 _DARK_STYLESHEET = """
 QMainWindow, QWidget {
-    background-color: #0f172a;
+    background-color: #090e1a;
     color: #e2e8f0;
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
     font-size: 13px;
 }
 QGroupBox {
-    background-color: #1e293b;
-    border: 1px solid #334155;
-    border-radius: 8px;
+    background-color: #11192c;
+    border: 1px solid #26344d;
+    border-radius: 10px;
     margin-top: 10px;
-    padding: 12px 10px 10px 10px;
+    padding: 12px 12px 10px 12px;
     font-weight: 600;
     color: #38bdf8;
 }
 QGroupBox::title {
     subcontrol-origin: margin;
-    left: 12px;
-    padding: 0 6px;
+    left: 14px;
+    padding: 0 8px;
 }
-QLineEdit, QComboBox, QSpinBox {
-    background-color: #0f172a;
-    border: 1px solid #475569;
-    border-radius: 5px;
-    padding: 5px 8px;
+QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox {
+    background-color: #0b1220;
+    border: 1px solid #334155;
+    border-radius: 6px;
+    padding: 5px 9px;
     color: #f8fafc;
 }
-QLineEdit:focus, QComboBox:focus, QSpinBox:focus {
+QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus {
     border-color: #22d3ee;
 }
 QPushButton {
-    background-color: #334155;
-    border: 1px solid #475569;
-    border-radius: 5px;
+    background-color: #1e293b;
+    border: 1px solid #334155;
+    border-radius: 6px;
     padding: 6px 12px;
     color: #f1f5f9;
     font-weight: 500;
 }
 QPushButton:hover:enabled {
-    background-color: #475569;
-    border-color: #64748b;
+    background-color: #293548;
+    border-color: #38bdf8;
 }
 QPushButton:disabled {
-    background-color: #1e293b;
-    color: #64748b;
-    border-color: #334155;
+    background-color: #111827;
+    color: #475569;
+    border-color: #1e293b;
+}
+QSlider::groove:horizontal {
+    height: 6px;
+    background: #1e293b;
+    border-radius: 3px;
+}
+QSlider::handle:horizontal {
+    background: #22d3ee;
+    border: 2px solid #0f172a;
+    width: 14px;
+    margin: -5px 0;
+    border-radius: 7px;
+}
+QSlider::sub-page:horizontal {
+    background: #0284c7;
+    border-radius: 3px;
 }
 QTableWidget {
-    background-color: #0f172a;
-    alternate-background-color: #162032;
-    border: 1px solid #334155;
-    border-radius: 6px;
-    gridline-color: #1e293b;
-    selection-background-color: #164e63;
+    background-color: #0b1220;
+    alternate-background-color: #10192b;
+    border: 1px solid #26344d;
+    border-radius: 8px;
+    gridline-color: #1a2438;
+    selection-background-color: #134e6f;
 }
 QHeaderView::section {
-    background-color: #1e293b;
+    background-color: #162136;
     color: #94a3b8;
     border: none;
-    border-bottom: 1px solid #334155;
-    padding: 6px;
+    border-bottom: 1px solid #26344d;
+    padding: 6px 8px;
     font-weight: 600;
 }
 QProgressBar {
-    background-color: #0f172a;
-    border: 1px solid #334155;
-    border-radius: 5px;
+    background-color: #0b1220;
+    border: 1px solid #26344d;
+    border-radius: 6px;
     text-align: center;
     color: #f8fafc;
     min-height: 18px;
 }
 QProgressBar::chunk {
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #06b6d4, stop:1 #3b82f6);
-    border-radius: 4px;
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #06b6d4, stop:0.5 #3b82f6, stop:1 #8b5cf6);
+    border-radius: 5px;
+}
+QSplitter::handle {
+    background-color: #1e293b;
+    width: 4px;
 }
 """
 
@@ -160,8 +193,7 @@ class WaveformCompareWidget(QWidget):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setMinimumHeight(92)
-        self.setMaximumHeight(110)
+        self.setMinimumHeight(130)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self._before_peaks: tuple[float, ...] = ()
         self._after_peaks: tuple[float, ...] = ()
@@ -177,10 +209,6 @@ class WaveformCompareWidget(QWidget):
         self._before_peaks = before_peaks
         self._after_peaks = after_peaks
         self._active_side = active_side
-        self.update()
-
-    def set_active_side(self, side: str) -> None:
-        self._active_side = side
         self.update()
 
     def set_progress(self, fraction: float) -> None:
@@ -205,29 +233,27 @@ class WaveformCompareWidget(QWidget):
         w = float(self.width())
         h = float(self.height())
 
-        # Fondo del visor de onda
-        painter.setBrush(QColor("#090f1d"))
-        painter.setPen(QPen(QColor("#334155"), 1))
-        painter.drawRoundedRect(QRectF(0.5, 0.5, w - 1.0, h - 1.0), 6.0, 6.0)
+        painter.setBrush(QColor("#070c17"))
+        painter.setPen(QPen(QColor("#26344d"), 1))
+        painter.drawRoundedRect(QRectF(0.5, 0.5, w - 1.0, h - 1.0), 8.0, 8.0)
 
         mid_y = h / 2.0
         painter.setPen(QPen(QColor("#1e293b"), 1))
-        painter.drawLine(0, int(mid_y), int(w), int(mid_y))
+        painter.drawLine(8, int(mid_y), int(w) - 8, int(mid_y))
 
         if not self._before_peaks or not self._after_peaks:
             painter.setPen(QColor("#64748b"))
             painter.drawText(
                 self.rect(),
                 Qt.AlignmentFlag.AlignCenter,
-                "Selecciona una canción y pulsa Antes o Después para ver y comparar la forma de onda",
+                "Forma de onda A/B\nSelecciona una canción y pulsa Analizar o Escuchar",
             )
             return
 
         n = min(len(self._before_peaks), len(self._after_peaks))
         bar_w = max(1.5, (w - 16.0) / n)
-        half_track = (h / 2.0) - 8.0
+        half_track = (h / 2.0) - 10.0
 
-        # Mitad superior: ANTES (ámbar)
         before_color = QColor("#f59e0b") if self._active_side == "before" else QColor("#926217")
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(before_color)
@@ -236,7 +262,6 @@ class WaveformCompareWidget(QWidget):
             x = 8.0 + i * bar_w
             painter.drawRect(QRectF(x, mid_y - amp - 2.0, max(1.0, bar_w - 0.8), amp))
 
-        # Mitad inferior: DESPUÉS (cian)
         after_color = QColor("#22d3ee") if self._active_side == "after" else QColor("#155e75")
         painter.setBrush(after_color)
         for i in range(n):
@@ -244,16 +269,151 @@ class WaveformCompareWidget(QWidget):
             x = 8.0 + i * bar_w
             painter.drawRect(QRectF(x, mid_y + 2.0, max(1.0, bar_w - 0.8), amp))
 
-        # Etiquetas discretas
+        small_font = QFont(painter.font())
+        small_font.setPointSize(10)
+        painter.setFont(small_font)
         painter.setPen(QColor("#fbbf24"))
-        painter.drawText(10, 16, "ANTES (Original)")
+        painter.drawText(10, 15, "ANTES (Original)")
         painter.setPen(QColor("#22d3ee"))
         painter.drawText(10, int(h) - 6, "DESPUÉS (Procesado)")
 
-        # Cursor de reproducción
         cursor_x = 8.0 + self._progress * (w - 16.0)
         painter.setPen(QPen(QColor("#10b981"), 2))
         painter.drawLine(int(cursor_x), 4, int(cursor_x), int(h) - 4)
+
+
+class SpectrumAnalyzerWidget(QWidget):
+    """Analizador de espectro acústico logarítmico (25 Hz – 18 kHz) Antes vs. Después."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setMinimumHeight(130)
+        self._before_spec: tuple[float, ...] = ()
+        self._after_spec: tuple[float, ...] = ()
+
+    def set_spectra(
+        self,
+        before_spectrum: tuple[float, ...],
+        after_spectrum: tuple[float, ...],
+    ) -> None:
+        self._before_spec = before_spectrum
+        self._after_spec = after_spectrum
+        self.update()
+
+    def clear(self) -> None:
+        self._before_spec = ()
+        self._after_spec = ()
+        self.update()
+
+    @staticmethod
+    def _freq_to_x(freq: float, left: float, plot_w: float) -> float:
+        lo = math.log10(25.0)
+        hi = math.log10(18000.0)
+        frac = (math.log10(max(25.0, min(18000.0, freq))) - lo) / (hi - lo)
+        return left + frac * plot_w
+
+    @staticmethod
+    def _db_to_y(db: float, top: float, plot_h: float) -> float:
+        clamped = max(-60.0, min(0.0, db))
+        frac = (0.0 - clamped) / 60.0
+        return top + frac * plot_h
+
+    def paintEvent(self, _event) -> None:  # noqa: N802
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        w = float(self.width())
+        h = float(self.height())
+
+        painter.setBrush(QColor("#070c17"))
+        painter.setPen(QPen(QColor("#26344d"), 1))
+        painter.drawRoundedRect(QRectF(0.5, 0.5, w - 1.0, h - 1.0), 8.0, 8.0)
+
+        left, right, top, bottom = 34.0, 12.0, 18.0, 20.0
+        plot_w = max(20.0, w - left - right)
+        plot_h = max(20.0, h - top - bottom)
+
+        small_font = QFont(painter.font())
+        small_font.setPointSize(9)
+        painter.setFont(small_font)
+
+        # Rejilla horizontal en dB
+        for db in (-10, -20, -30, -40, -50):
+            y = self._db_to_y(db, top, plot_h)
+            painter.setPen(QPen(QColor("#162136"), 1))
+            painter.drawLine(int(left), int(y), int(left + plot_w), int(y))
+            painter.setPen(QColor("#64748b"))
+            painter.drawText(4, int(y) + 3, f"{db}")
+
+        # Rejilla vertical logarítmica de frecuencias
+        freq_marks = [
+            (30.0, "30"),
+            (60.0, "60"),
+            (120.0, "120"),
+            (250.0, "250"),
+            (500.0, "500"),
+            (1000.0, "1k"),
+            (2500.0, "2.5k"),
+            (6000.0, "6k"),
+            (10000.0, "10k"),
+            (16000.0, "16k"),
+        ]
+        for freq, lbl in freq_marks:
+            x = self._freq_to_x(freq, left, plot_w)
+            is_xover = freq in (120.0, 6000.0)
+            painter.setPen(QPen(QColor("#1f2d47" if is_xover else "#131d30"), 1))
+            painter.drawLine(int(x), int(top), int(x), int(top + plot_h))
+            painter.setPen(QColor("#64748b"))
+            painter.drawText(int(x) - 10, int(h) - 5, lbl)
+
+        if not self._before_spec or not self._after_spec:
+            painter.setPen(QColor("#64748b"))
+            painter.drawText(
+                QRectF(left, top, plot_w, plot_h),
+                Qt.AlignmentFlag.AlignCenter,
+                "Analizador de Espectro Acústico (25 Hz – 18 kHz)",
+            )
+            return
+
+        n = min(len(self._before_spec), len(self._after_spec))
+        xs = [left + (i / max(1, n - 1)) * plot_w for i in range(n)]
+
+        # Curva DESPUÉS rellena con degradado cian
+        after_path = QPainterPath()
+        after_path.moveTo(xs[0], top + plot_h)
+        for i in range(n):
+            after_path.lineTo(xs[i], self._db_to_y(self._after_spec[i], top, plot_h))
+        after_path.lineTo(xs[-1], top + plot_h)
+        after_path.closeSubpath()
+
+        fill_grad = QLinearGradient(0, top, 0, top + plot_h)
+        fill_grad.setColorAt(0.0, QColor(34, 211, 238, 95))
+        fill_grad.setColorAt(1.0, QColor(34, 211, 238, 10))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(fill_grad)
+        painter.drawPath(after_path)
+
+        # Línea DESPUÉS (cian brillante)
+        after_line = QPainterPath()
+        after_line.moveTo(QPointF(xs[0], self._db_to_y(self._after_spec[0], top, plot_h)))
+        for i in range(1, n):
+            after_line.lineTo(QPointF(xs[i], self._db_to_y(self._after_spec[i], top, plot_h)))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setPen(QPen(QColor("#22d3ee"), 2.0))
+        painter.drawPath(after_line)
+
+        # Línea ANTES (ámbar)
+        before_line = QPainterPath()
+        before_line.moveTo(QPointF(xs[0], self._db_to_y(self._before_spec[0], top, plot_h)))
+        for i in range(1, n):
+            before_line.lineTo(QPointF(xs[i], self._db_to_y(self._before_spec[i], top, plot_h)))
+        painter.setPen(QPen(QColor("#f59e0b"), 1.6, Qt.PenStyle.DashLine))
+        painter.drawPath(before_line)
+
+        # Leyenda superior derecha
+        painter.setPen(QColor("#fbbf24"))
+        painter.drawText(int(w - 155), 14, "--- Antes")
+        painter.setPen(QColor("#22d3ee"))
+        painter.drawText(int(w - 90), 14, "─── Después")
 
 
 class BatchWorker(QObject):
@@ -265,32 +425,39 @@ class BatchWorker(QObject):
     batch_finished = Signal(object, str)
     batch_failed = Signal(str)
 
-    def __init__(self, options: ProcessingOptions, files: list[Path]) -> None:
+    def __init__(
+        self,
+        options: ProcessingOptions,
+        selected_files: list[Path],
+        row_lookup: dict[Path, int],
+    ) -> None:
         super().__init__()
         self._options = options
-        self._files = files
+        self._selected_files = selected_files
+        self._row_lookup = row_lookup
         self._cancel_event = threading.Event()
         self._completed = 0
         self._lock = threading.Lock()
-        self._path_to_idx = {p: i for i, p in enumerate(files)}
 
     def cancel(self) -> None:
         self._cancel_event.set()
 
     def run(self) -> None:
         try:
-            def _on_start(idx: int, path: Path) -> None:
-                self.file_started.emit(idx, path.name)
+            def _on_start(_idx: int, path: Path) -> None:
+                row = self._row_lookup.get(path, -1)
+                self.file_started.emit(row, path.name)
 
-            def _on_stage(idx: int, path: Path, pct: int, stage: str) -> None:
-                self.file_stage.emit(idx, path.name, pct, stage)
+            def _on_stage(_idx: int, path: Path, pct: int, stage: str) -> None:
+                row = self._row_lookup.get(path, -1)
+                self.file_stage.emit(row, path.name, pct, stage)
 
             def _on_done(_done: int, _total: int, res: FileResult) -> None:
                 with self._lock:
                     self._completed += 1
                     done_count = self._completed
-                idx = self._path_to_idx.get(res.input_path, -1)
-                self.file_finished.emit(idx, done_count, res)
+                row = self._row_lookup.get(res.input_path, -1)
+                self.file_finished.emit(row, done_count, res)
 
             results, report_path = process_folder(
                 options=self._options,
@@ -298,7 +465,7 @@ class BatchWorker(QObject):
                 on_file_start=_on_start,
                 on_file_stage=_on_stage,
                 cancel_event=self._cancel_event,
-                files_override=self._files,
+                files_override=self._selected_files,
             )
             self.batch_finished.emit(results, str(report_path))
         except Exception as exc:
@@ -306,7 +473,7 @@ class BatchWorker(QObject):
 
 
 class PreviewWorker(QObject):
-    """Genera los clips de 15 s Antes/Después con volumen igualado en segundo plano."""
+    """Genera los clips de 15 s Antes/Después, forma de onda y espectro en segundo plano."""
 
     ready = Signal(str, object)
     failed = Signal(str)
@@ -336,7 +503,7 @@ class RadioProcessorWindow(QMainWindow):
     def __init__(self, presets_path: Path | None = None) -> None:
         super().__init__()
         self.setWindowTitle(f"Radio Processor v{__version__} — Suite Broadcast Offline")
-        self.resize(1040, 800)
+        self.resize(1120, 860)
         self.setStyleSheet(_DARK_STYLESHEET)
 
         assets = get_assets_dir()
@@ -348,6 +515,7 @@ class RadioProcessorWindow(QMainWindow):
         self._presets: dict[str, Preset] = {}
         self._default_preset_name = ""
         self._files: list[Path] = []
+        self._active_batch_total = 0
 
         self._batch_thread: QThread | None = None
         self._batch_worker: BatchWorker | None = None
@@ -357,8 +525,7 @@ class RadioProcessorWindow(QMainWindow):
         self._preview_cache: dict[tuple[str, str], PreviewPair] = {}
         self._preview_thread: QThread | None = None
         self._preview_worker: PreviewWorker | None = None
-        self._pending_preview_side: str | None = None
-        self._current_preview_side: str | None = None
+        self._pending_preview_action: str | None = None  # "before", "after", or "analyze"
         self._current_preview_pair: PreviewPair | None = None
 
         self._player = QMediaPlayer(self)
@@ -378,22 +545,24 @@ class RadioProcessorWindow(QMainWindow):
         central = QWidget(self)
         self.setCentralWidget(central)
         root = QVBoxLayout(central)
-        root.setSpacing(10)
-        root.setContentsMargins(14, 12, 14, 12)
+        root.setSpacing(8)
+        root.setContentsMargins(14, 12, 14, 10)
 
-        # Cabecera gráfica con logo moderno
+        # Cabecera gráfica con logo moderno y KPIs
         header = QFrame()
         header.setStyleSheet(
-            "QFrame { background-color: #111c33; border: 1px solid #334155; border-radius: 8px; }"
+            "QFrame { background: qlineargradient(x1:0, y1:0, x2:1, y2:0, "
+            "stop:0 #0f172a, stop:0.6 #172554, stop:1 #0e293d); "
+            "border: 1px solid #26344d; border-radius: 10px; }"
         )
         header_row = QHBoxLayout(header)
-        header_row.setContentsMargins(12, 8, 12, 8)
+        header_row.setContentsMargins(14, 9, 14, 9)
 
         logo_label = QLabel()
         logo_png = get_assets_dir() / "icon.png"
         if logo_png.is_file():
             pix = QPixmap(str(logo_png)).scaled(
-                42, 42, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation
+                44, 44, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation
             )
             logo_label.setPixmap(pix)
         logo_label.setStyleSheet("border: none; background: transparent;")
@@ -403,10 +572,10 @@ class RadioProcessorWindow(QMainWindow):
         title_col.setSpacing(1)
         title_lbl = QLabel("Radio Processor")
         title_lbl.setStyleSheet(
-            "font-size: 18px; font-weight: 700; color: #f8fafc; border: none; background: transparent;"
+            "font-size: 19px; font-weight: 800; color: #f8fafc; border: none; background: transparent;"
         )
         sub_lbl = QLabel(
-            "Cadena DSP Broadcast Offline · Declipper · AGC · EQ · Multibanda 5B · Estéreo · True-Peak"
+            "Estudio Broadcast Offline · Declipper · AGC · EQ · Multibanda 5B · Estéreo · True-Peak"
         )
         sub_lbl.setStyleSheet(
             "font-size: 11px; color: #94a3b8; border: none; background: transparent;"
@@ -415,25 +584,32 @@ class RadioProcessorWindow(QMainWindow):
         title_col.addWidget(sub_lbl)
         header_row.addLayout(title_col, stretch=1)
 
+        self.sel_count_badge = QLabel("0 seleccionadas")
+        self.sel_count_badge.setStyleSheet(
+            "background-color: #064e3b; color: #34d399; border: 1px solid #059669; "
+            "border-radius: 10px; padding: 4px 10px; font-weight: 700; font-size: 11px;"
+        )
+        header_row.addWidget(self.sel_count_badge)
+
         ver_badge = QLabel(f"v{__version__}")
         ver_badge.setStyleSheet(
             "background-color: #164e63; color: #22d3ee; border: 1px solid #0891b2; "
-            "border-radius: 10px; padding: 3px 10px; font-weight: 700; font-size: 11px;"
+            "border-radius: 10px; padding: 4px 10px; font-weight: 700; font-size: 11px;"
         )
         header_row.addWidget(ver_badge)
         root.addWidget(header)
 
         # 1. Configuración de carpetas y parámetros
-        cfg_group = QGroupBox("Configuración de procesamiento")
+        cfg_group = QGroupBox("Configuración de procesamiento y sonido")
         cfg_grid = QGridLayout(cfg_group)
-        cfg_grid.setSpacing(8)
+        cfg_grid.setSpacing(7)
 
         cfg_grid.addWidget(QLabel("Carpeta de entrada:"), 0, 0)
         self.input_edit = QLineEdit()
         self.input_edit.setPlaceholderText("Selecciona la carpeta con la música original...")
         self.input_edit.editingFinished.connect(self._scan_input_folder)
         cfg_grid.addWidget(self.input_edit, 0, 1, 1, 4)
-        self.btn_browse_in = QPushButton("Elegir...")
+        self.btn_browse_in = QPushButton("Elegir carpeta...")
         self.btn_browse_in.clicked.connect(self._choose_input_dir)
         cfg_grid.addWidget(self.btn_browse_in, 0, 5)
 
@@ -441,7 +617,7 @@ class RadioProcessorWindow(QMainWindow):
         self.output_edit = QLineEdit()
         self.output_edit.setPlaceholderText("Selecciona dónde guardar los archivos procesados...")
         cfg_grid.addWidget(self.output_edit, 1, 1, 1, 4)
-        self.btn_browse_out = QPushButton("Elegir...")
+        self.btn_browse_out = QPushButton("Elegir carpeta...")
         self.btn_browse_out.clicked.connect(self._choose_output_dir)
         cfg_grid.addWidget(self.btn_browse_out, 1, 5)
 
@@ -512,7 +688,7 @@ class RadioProcessorWindow(QMainWindow):
 
         tune_row.addWidget(QLabel("Graves:"))
         self.bass_slider = QSlider(Qt.Orientation.Horizontal)
-        self.bass_slider.setRange(-8, 8)  # pasos de 0.5 dB -> -4.0 a +4.0 dB
+        self.bass_slider.setRange(-8, 8)
         self.bass_slider.setFixedWidth(85)
         self.bass_slider.valueChanged.connect(self._on_tuning_changed)
         tune_row.addWidget(self.bass_slider)
@@ -574,15 +750,16 @@ class RadioProcessorWindow(QMainWindow):
 
         root.addWidget(cfg_group)
 
-        # 2. Botones de acción y barras de progreso
+        # 2. Barra de selección de canciones y botones de acción
         action_row = QHBoxLayout()
-        self.btn_process = QPushButton("Procesar carpeta")
+        self.btn_process = QPushButton("Procesar seleccionadas (0)")
         self.btn_process.setMinimumHeight(36)
         self.btn_process.setStyleSheet(
-            "QPushButton { background-color: #0284c7; border-color: #0ea5e9; color: white; "
-            "font-weight: 700; padding: 6px 20px; border-radius: 6px; }"
-            "QPushButton:hover:enabled { background-color: #0ea5e9; }"
-            "QPushButton:disabled { background-color: #1e293b; color: #64748b; border-color: #334155; }"
+            "QPushButton { background: qlineargradient(x1:0, y1:0, x2:1, y2:0, "
+            "stop:0 #0284c7, stop:1 #2563eb); border-color: #38bdf8; color: white; "
+            "font-weight: 700; padding: 6px 20px; border-radius: 7px; }"
+            "QPushButton:hover:enabled { background: #0ea5e9; }"
+            "QPushButton:disabled { background: #111827; color: #475569; border-color: #1e293b; }"
         )
         self.btn_process.clicked.connect(self._start_processing)
 
@@ -591,49 +768,64 @@ class RadioProcessorWindow(QMainWindow):
         self.btn_cancel.setEnabled(False)
         self.btn_cancel.clicked.connect(self._cancel_processing)
 
-        self.btn_open_out = QPushButton("Abrir carpeta de salida")
+        self.btn_add_files = QPushButton("+ Agregar archivos...")
+        self.btn_add_files.setToolTip("Agrega canciones específicas sin procesar toda la carpeta")
+        self.btn_add_files.clicked.connect(self._add_individual_files)
+
+        self.btn_sel_all = QPushButton("Todas")
+        self.btn_sel_all.clicked.connect(lambda: self._set_all_checked(True))
+        self.btn_sel_none = QPushButton("Ninguna")
+        self.btn_sel_none.clicked.connect(lambda: self._set_all_checked(False))
+        self.btn_sel_inv = QPushButton("Invertir")
+        self.btn_sel_inv.clicked.connect(self._invert_checked)
+
+        self.btn_open_out = QPushButton("Abrir salida")
         self.btn_open_out.setEnabled(False)
         self.btn_open_out.clicked.connect(self._open_output_folder)
 
-        self.btn_open_csv = QPushButton("Abrir reporte CSV")
+        self.btn_open_csv = QPushButton("Abrir CSV")
         self.btn_open_csv.setEnabled(False)
         self.btn_open_csv.clicked.connect(self._open_csv_report)
 
         action_row.addWidget(self.btn_process)
         action_row.addWidget(self.btn_cancel)
+        action_row.addWidget(self.btn_add_files)
+        action_row.addWidget(self.btn_sel_all)
+        action_row.addWidget(self.btn_sel_none)
+        action_row.addWidget(self.btn_sel_inv)
         action_row.addStretch(1)
         action_row.addWidget(self.btn_open_out)
         action_row.addWidget(self.btn_open_csv)
         root.addLayout(action_row)
 
-        prog_group = QGroupBox("Progreso")
-        prog_grid = QGridLayout(prog_group)
-        prog_grid.addWidget(QLabel("Archivo actual:"), 0, 0)
+        # Barras de progreso compactas
+        prog_row = QHBoxLayout()
+        prog_row.setSpacing(10)
+        prog_row.addWidget(QLabel("Archivo:"))
         self.file_progress_bar = QProgressBar()
         self.file_progress_bar.setRange(0, 100)
         self.file_progress_bar.setValue(0)
-        prog_grid.addWidget(self.file_progress_bar, 0, 1)
+        prog_row.addWidget(self.file_progress_bar, stretch=1)
         self.file_progress_label = QLabel("En espera")
-        self.file_progress_label.setMinimumWidth(220)
-        prog_grid.addWidget(self.file_progress_label, 0, 2)
+        self.file_progress_label.setMinimumWidth(190)
+        prog_row.addWidget(self.file_progress_label)
 
-        prog_grid.addWidget(QLabel("Progreso total:"), 1, 0)
+        prog_row.addWidget(QLabel("Total:"))
         self.total_progress_bar = QProgressBar()
         self.total_progress_bar.setRange(0, 100)
         self.total_progress_bar.setValue(0)
-        prog_grid.addWidget(self.total_progress_bar, 1, 1)
-        self.total_progress_label = QLabel("0 / 0 archivos")
-        self.total_progress_label.setMinimumWidth(220)
-        prog_grid.addWidget(self.total_progress_label, 1, 2)
+        prog_row.addWidget(self.total_progress_bar, stretch=1)
+        self.total_progress_label = QLabel("0 / 0")
+        self.total_progress_label.setMinimumWidth(85)
+        prog_row.addWidget(self.total_progress_label)
+        root.addLayout(prog_row)
 
-        root.addWidget(prog_group)
-
-        # 3. Lista de archivos con estado
+        # 3. Lista de archivos con casilla de selección por canción
         self.table = QTableWidget(0, 7)
         self.table.setAlternatingRowColors(True)
         self.table.setHorizontalHeaderLabels(
             [
-                "Archivo",
+                "Archivo (marca los que deseas procesar)",
                 "Estado",
                 "Canales",
                 "LUFS antes",
@@ -655,17 +847,30 @@ class RadioProcessorWindow(QMainWindow):
         header_view.setSectionResizeMode(5, QHeaderView.ResizeMode.ResizeToContents)
         header_view.setSectionResizeMode(6, QHeaderView.ResizeMode.Stretch)
         self.table.itemSelectionChanged.connect(self._on_table_selection_changed)
+        self.table.itemChanged.connect(self._on_table_item_changed)
         root.addWidget(self.table, stretch=1)
 
-        # 4. Comparador visual de audio Antes / Después (15 s con volumen igualado)
-        ab_group = QGroupBox("Comparador visual de audio (15 s con volumen igualado)")
+        # 4. Comparador visual de onda + Analizador de espectro acústico por canción
+        ab_group = QGroupBox("Estudio visual por canción: Forma de Onda A/B y Analizador de Espectro Acústico")
         ab_layout = QVBoxLayout(ab_group)
 
+        visual_split = QSplitter(Qt.Orientation.Horizontal)
         self.waveform_widget = WaveformCompareWidget()
         self.waveform_widget.seek_requested.connect(self._seek_preview_fraction)
-        ab_layout.addWidget(self.waveform_widget)
+        self.spectrum_widget = SpectrumAnalyzerWidget()
+        visual_split.addWidget(self.waveform_widget)
+        visual_split.addWidget(self.spectrum_widget)
+        visual_split.setSizes([520, 520])
+        ab_layout.addWidget(visual_split)
 
         ab_btns = QHBoxLayout()
+        self.btn_analyze_song = QPushButton("Analizar espectro y onda")
+        self.btn_analyze_song.setEnabled(False)
+        self.btn_analyze_song.setStyleSheet(
+            "QPushButton:enabled { border-color: #8b5cf6; color: #c4b5fd; }"
+        )
+        self.btn_analyze_song.clicked.connect(lambda: self._play_ab("analyze"))
+
         self.btn_listen_before = QPushButton("▶ Escuchar Antes (Original)")
         self.btn_listen_before.setEnabled(False)
         self.btn_listen_before.setStyleSheet(
@@ -689,6 +894,7 @@ class RadioProcessorWindow(QMainWindow):
         self.preview_progress.setValue(0)
         self.preview_progress.setTextVisible(False)
 
+        ab_btns.addWidget(self.btn_analyze_song)
         ab_btns.addWidget(self.btn_listen_before)
         ab_btns.addWidget(self.btn_listen_after)
         ab_btns.addWidget(self.btn_stop_preview)
@@ -696,7 +902,7 @@ class RadioProcessorWindow(QMainWindow):
         ab_layout.addLayout(ab_btns)
 
         self.preview_status_label = QLabel(
-            "Selecciona un archivo de la lista para comparar 15 segundos de Antes vs. Después."
+            "Selecciona una canción arriba para ver su espectro acústico (25 Hz – 18 kHz) y comparar Antes vs. Después."
         )
         self.preview_status_label.setStyleSheet("color: #94a3b8; font-size: 12px;")
         ab_layout.addWidget(self.preview_status_label)
@@ -726,7 +932,7 @@ class RadioProcessorWindow(QMainWindow):
                 )
             else:
                 pill.setStyleSheet(
-                    "background-color: #0f172a; color: #475569; border: 1px solid #334155; "
+                    "background-color: #0b1220; color: #475569; border: 1px solid #1e293b; "
                     "border-radius: 10px; padding: 2px 8px; font-size: 11px;"
                 )
 
@@ -835,7 +1041,11 @@ class RadioProcessorWindow(QMainWindow):
         self.lufs_spin.setValue(preset.target_lufs)
         self.bass_slider.setValue(0)
         self.treble_slider.setValue(0)
-        width_pct = int(round(preset.stereo_widener.width * 100)) if preset.stereo_widener.enabled else 100
+        width_pct = (
+            int(round(preset.stereo_widener.width * 100))
+            if preset.stereo_widener.enabled
+            else 100
+        )
         self.stereo_slider.setValue(max(80, min(135, width_pct)))
         self.chk_clipper.setChecked(preset.soft_clipper.enabled)
         for w in widgets:
@@ -933,6 +1143,27 @@ class RadioProcessorWindow(QMainWindow):
         if folder:
             self.output_edit.setText(folder)
 
+    def _populate_table_from_files(self, base_dir: Path | None) -> None:
+        self.table.blockSignals(True)
+        self.table.setRowCount(len(self._files))
+        for row, path in enumerate(self._files):
+            if base_dir is not None:
+                try:
+                    label = str(path.relative_to(base_dir))
+                except ValueError:
+                    label = path.name
+            else:
+                label = path.name
+            item = QTableWidgetItem(label)
+            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            item.setCheckState(Qt.CheckState.Checked)
+            self.table.setItem(row, 0, item)
+            self._set_row_status(row, "pendiente")
+            for col in range(2, 7):
+                self.table.setItem(row, col, QTableWidgetItem(""))
+        self.table.blockSignals(False)
+        self._update_selected_count()
+
     def _scan_input_folder(self) -> None:
         raw = self.input_edit.text().strip()
         if not raw:
@@ -952,20 +1183,84 @@ class RadioProcessorWindow(QMainWindow):
             )
             files = files[:MAX_BATCH_FILES]
         self._files = files
-        self.table.setRowCount(len(files))
-        for row, path in enumerate(files):
-            rel = str(path.relative_to(in_dir))
-            self.table.setItem(row, 0, QTableWidgetItem(rel))
-            self._set_row_status(row, "pendiente")
-            for col in range(2, 7):
-                self.table.setItem(row, col, QTableWidgetItem(""))
+        self._populate_table_from_files(in_dir)
 
         self.file_progress_bar.setValue(0)
         self.file_progress_label.setText("En espera")
         self.total_progress_bar.setValue(0)
-        self.total_progress_label.setText(f"0 / {len(files)} archivos")
+        self.total_progress_label.setText(f"0 / {len(files)}")
         self.statusBar().showMessage(f"{len(files)} archivos de audio encontrados en {in_dir.name}.")
         self._on_table_selection_changed()
+
+    def _add_individual_files(self) -> None:
+        exts = " ".join(f"*{e}" for e in sorted(SUPPORTED_INPUT_EXTENSIONS))
+        chosen, _ = QFileDialog.getOpenFileNames(
+            self,
+            "Seleccionar uno o varios archivos de audio",
+            self.input_edit.text().strip() or "",
+            f"Archivos de audio ({exts});;Todos (*)",
+        )
+        if not chosen:
+            return
+
+        paths = [Path(p) for p in chosen]
+        if not self.input_edit.text().strip():
+            self.input_edit.setText(str(paths[0].parent))
+
+        existing = set(self._files)
+        merged = list(self._files)
+        for p in paths:
+            if p not in existing:
+                merged.append(p)
+                existing.add(p)
+
+        self._files = merged[:MAX_BATCH_FILES]
+        in_raw = self.input_edit.text().strip()
+        base = Path(in_raw) if in_raw and Path(in_raw).is_dir() else None
+        self._populate_table_from_files(base)
+        self.statusBar().showMessage(f"{len(self._files)} archivos en lista.")
+        self._on_table_selection_changed()
+
+    def _set_all_checked(self, checked: bool) -> None:
+        state = Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked
+        self.table.blockSignals(True)
+        for row in range(self.table.rowCount()):
+            item = self.table.item(row, 0)
+            if item is not None:
+                item.setCheckState(state)
+        self.table.blockSignals(False)
+        self._update_selected_count()
+
+    def _invert_checked(self) -> None:
+        self.table.blockSignals(True)
+        for row in range(self.table.rowCount()):
+            item = self.table.item(row, 0)
+            if item is not None:
+                new_state = (
+                    Qt.CheckState.Unchecked
+                    if item.checkState() == Qt.CheckState.Checked
+                    else Qt.CheckState.Checked
+                )
+                item.setCheckState(new_state)
+        self.table.blockSignals(False)
+        self._update_selected_count()
+
+    def _on_table_item_changed(self, item: QTableWidgetItem) -> None:
+        if item.column() == 0:
+            self._update_selected_count()
+
+    def _selected_rows_for_processing(self) -> list[tuple[int, Path]]:
+        selected: list[tuple[int, Path]] = []
+        for row in range(self.table.rowCount()):
+            item = self.table.item(row, 0)
+            if item is not None and item.checkState() == Qt.CheckState.Checked and row < len(self._files):
+                selected.append((row, self._files[row]))
+        return selected
+
+    def _update_selected_count(self) -> None:
+        count = len(self._selected_rows_for_processing())
+        self.btn_process.setText(f"Procesar seleccionadas ({count})")
+        self.sel_count_badge.setText(f"{count} seleccionadas")
 
     def _set_row_status(self, row: int, status: str) -> None:
         item = QTableWidgetItem(status)
@@ -978,6 +1273,10 @@ class RadioProcessorWindow(QMainWindow):
     def _set_controls_running(self, running: bool) -> None:
         self.btn_process.setEnabled(not running)
         self.btn_cancel.setEnabled(running)
+        self.btn_add_files.setEnabled(not running)
+        self.btn_sel_all.setEnabled(not running)
+        self.btn_sel_none.setEnabled(not running)
+        self.btn_sel_inv.setEnabled(not running)
         self.btn_browse_in.setEnabled(not running)
         self.btn_browse_out.setEnabled(not running)
         self.input_edit.setEnabled(not running)
@@ -1020,10 +1319,15 @@ class RadioProcessorWindow(QMainWindow):
             )
             return
 
-        self._scan_input_folder()
         if not self._files:
+            self._scan_input_folder()
+
+        selected_pairs = self._selected_rows_for_processing()
+        if not selected_pairs:
             QMessageBox.information(
-                self, "Sin archivos", "No se encontraron archivos de audio compatibles en esa carpeta."
+                self,
+                "Sin canciones seleccionadas",
+                "Marca al menos una canción en la lista para procesarla.",
             )
             return
 
@@ -1031,6 +1335,12 @@ class RadioProcessorWindow(QMainWindow):
         if not preset:
             QMessageBox.warning(self, "Preset inválido", "Selecciona un preset válido.")
             return
+
+        selected_files = [p for _row, p in selected_pairs]
+        row_lookup = {p.resolve(): row for row, p in selected_pairs}
+        # Incluir también clave sin resolver por si acaso
+        for row, p in selected_pairs:
+            row_lookup[p] = row
 
         options = ProcessingOptions(
             input_dir=in_dir,
@@ -1044,15 +1354,16 @@ class RadioProcessorWindow(QMainWindow):
         )
 
         self._last_report_path = None
+        self._active_batch_total = len(selected_files)
         self.btn_open_out.setEnabled(False)
         self.btn_open_csv.setEnabled(False)
-        self.total_progress_bar.setRange(0, len(self._files))
+        self.total_progress_bar.setRange(0, self._active_batch_total)
         self.total_progress_bar.setValue(0)
-        self.total_progress_label.setText(f"0 / {len(self._files)} archivos")
+        self.total_progress_label.setText(f"0 / {self._active_batch_total}")
         self._set_controls_running(True)
 
         self._batch_thread = QThread(self)
-        self._batch_worker = BatchWorker(options, self._files)
+        self._batch_worker = BatchWorker(options, selected_files, row_lookup)
         self._batch_worker.moveToThread(self._batch_thread)
         self._batch_thread.started.connect(self._batch_worker.run)
         self._batch_worker.file_started.connect(self._on_file_started)
@@ -1095,9 +1406,8 @@ class RadioProcessorWindow(QMainWindow):
             self.table.setItem(row, 5, QTableWidgetItem(tp_a))
             self.table.setItem(row, 6, QTableWidgetItem(res.message))
 
-        total = len(self._files)
         self.total_progress_bar.setValue(done_count)
-        self.total_progress_label.setText(f"{done_count} / {total} archivos")
+        self.total_progress_label.setText(f"{done_count} / {self._active_batch_total}")
 
     def _cleanup_batch_thread(self) -> None:
         if self._batch_thread:
@@ -1145,7 +1455,7 @@ class RadioProcessorWindow(QMainWindow):
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(self._last_report_path)))
 
     # -----------------------------------------------------------------------
-    # Comparador visual de audio A/B (15 segundos con volumen igualado)
+    # Comparador visual de onda + Espectro acústico por canción
     # -----------------------------------------------------------------------
     def _selected_audio_path(self) -> Path | None:
         rows = self.table.selectionModel().selectedRows()
@@ -1159,6 +1469,7 @@ class RadioProcessorWindow(QMainWindow):
     def _on_table_selection_changed(self) -> None:
         path = self._selected_audio_path()
         has_sel = path is not None
+        self.btn_analyze_song.setEnabled(has_sel)
         self.btn_listen_before.setEnabled(has_sel)
         self.btn_listen_after.setEnabled(has_sel)
         if path is not None:
@@ -1166,10 +1477,12 @@ class RadioProcessorWindow(QMainWindow):
             cached = self._preview_cache.get((str(path), sig))
             if cached:
                 self.waveform_widget.set_waveforms(cached.before_peaks, cached.after_peaks)
+                self.spectrum_widget.set_spectra(cached.before_spectrum, cached.after_spectrum)
             else:
                 self.waveform_widget.clear()
+                self.spectrum_widget.clear()
 
-    def _play_ab(self, side: str) -> None:
+    def _play_ab(self, action: str) -> None:
         path = self._selected_audio_path()
         if path is None:
             return
@@ -1180,16 +1493,22 @@ class RadioProcessorWindow(QMainWindow):
         cache_key = (str(path), self._tuning_signature())
         cached = self._preview_cache.get(cache_key)
         if cached is not None:
-            self._start_playback(cached, side)
+            if action == "analyze":
+                self._show_analysis(cached)
+            else:
+                self._start_playback(cached, action)
             return
 
         if self._preview_thread is not None:
             return
 
-        self._pending_preview_side = side
+        self._pending_preview_action = action
+        self.btn_analyze_song.setEnabled(False)
         self.btn_listen_before.setEnabled(False)
         self.btn_listen_after.setEnabled(False)
-        self.preview_status_label.setText(f"Preparando comparación de 15 s para {path.name}...")
+        self.preview_status_label.setText(
+            f"Analizando espectro y preparando comparación de 15 s para {path.name}..."
+        )
 
         sub_dir = Path(self._preview_tmp.name) / f"item_{abs(hash(cache_key))}"
         self._preview_thread = QThread(self)
@@ -1218,14 +1537,28 @@ class RadioProcessorWindow(QMainWindow):
             self._preview_cache.pop(oldest_key, None)
         self._preview_cache[(path_str, sig)] = pair
         self._on_table_selection_changed()
-        side = self._pending_preview_side or "after"
-        self._pending_preview_side = None
-        self._start_playback(pair, side)
+        action = self._pending_preview_action or "after"
+        self._pending_preview_action = None
+        if action == "analyze":
+            self._show_analysis(pair)
+        else:
+            self._start_playback(pair, action)
 
     def _on_preview_failed(self, err_msg: str) -> None:
         self._cleanup_preview_thread()
         self._on_table_selection_changed()
-        self.preview_status_label.setText(f"No se pudo generar la vista previa: {err_msg}")
+        self.preview_status_label.setText(f"No se pudo analizar la canción: {err_msg}")
+
+    def _show_analysis(self, pair: PreviewPair) -> None:
+        self.waveform_widget.set_waveforms(pair.before_peaks, pair.after_peaks, active_side="after")
+        self.spectrum_widget.set_spectra(pair.before_spectrum, pair.after_spectrum)
+        start_m, start_s = divmod(int(pair.start_s), 60)
+        end_m, end_s = divmod(int(pair.start_s + pair.duration_s), 60)
+        self.preview_status_label.setText(
+            f"Análisis listo [{start_m}:{start_s:02d}–{end_m}:{end_s:02d}] — "
+            f"Original: {pair.original_lufs:.1f} LUFS → Procesado: {pair.processed_lufs:.1f} LUFS "
+            f"(comparación igualada a {pair.matched_lufs:.1f} LUFS)"
+        )
 
     def _start_playback(self, pair: PreviewPair, side: str) -> None:
         resume_pos = 0
@@ -1236,8 +1569,8 @@ class RadioProcessorWindow(QMainWindow):
             resume_pos = self._player.position()
 
         self._current_preview_pair = pair
-        self._current_preview_side = side
         self.waveform_widget.set_waveforms(pair.before_peaks, pair.after_peaks, active_side=side)
+        self.spectrum_widget.set_spectra(pair.before_spectrum, pair.after_spectrum)
 
         wav_path = pair.before_wav if side == "before" else pair.after_wav
         side_label = "ANTES (original)" if side == "before" else "DESPUÉS (procesado)"

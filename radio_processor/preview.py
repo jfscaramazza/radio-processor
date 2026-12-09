@@ -27,6 +27,60 @@ class PreviewPair:
     processed_lufs: float
     before_peaks: tuple[float, ...] = ()
     after_peaks: tuple[float, ...] = ()
+    before_spectrum: tuple[float, ...] = ()
+    after_spectrum: tuple[float, ...] = ()
+
+
+def _compute_spectrum_profile(
+    audio: np.ndarray,
+    sample_rate: int = TARGET_SAMPLE_RATE,
+    num_bins: int = 48,
+    min_hz: float = 25.0,
+    max_hz: float = 18000.0,
+) -> tuple[float, ...]:
+    """Calcula el espectro acústico promedio (dBFS) en bandas logarítmicas de 25 Hz a 18 kHz."""
+    arr = np.asarray(audio, dtype=np.float64)
+    mono = np.mean(arr, axis=1) if arr.ndim == 2 else arr
+    if mono.size < 2048:
+        return tuple([-60.0] * num_bins)
+
+    fft_size = 4096
+    hop = 2048
+    window = np.hanning(fft_size)
+    win_norm = float(np.sum(window)) / 2.0
+
+    n_frames = max(1, (mono.size - fft_size) // hop + 1)
+    # Limitar a 40 cuadros distribuidos para cálculo instantáneo
+    step_frames = max(1, n_frames // 40)
+    power_acc = np.zeros(fft_size // 2 + 1, dtype=np.float64)
+    count = 0
+    for idx in range(0, n_frames, step_frames):
+        start = idx * hop
+        frame = mono[start : start + fft_size]
+        if frame.size < fft_size:
+            break
+        spec = np.fft.rfft(frame * window)
+        mag = np.abs(spec) / win_norm
+        power_acc += mag * mag
+        count += 1
+
+    if count == 0:
+        return tuple([-60.0] * num_bins)
+    avg_power = power_acc / float(count)
+    freqs = np.fft.rfftfreq(fft_size, d=1.0 / sample_rate)
+
+    edges = np.geomspace(min_hz, min(max_hz, sample_rate * 0.48), num_bins + 1)
+    bands_db: list[float] = []
+    for i in range(num_bins):
+        mask = (freqs >= edges[i]) & (freqs < edges[i + 1])
+        if not np.any(mask):
+            nearest = int(np.argmin(np.abs(freqs - 0.5 * (edges[i] + edges[i + 1]))))
+            val = float(avg_power[nearest])
+        else:
+            val = float(np.mean(avg_power[mask]))
+        db = 10.0 * math.log10(max(val, 1e-12))
+        bands_db.append(round(max(-60.0, min(0.0, db)), 2))
+    return tuple(bands_db)
 
 
 def _compute_waveform_peaks(audio: np.ndarray, num_bins: int = 220) -> tuple[float, ...]:
@@ -141,4 +195,6 @@ def generate_ab_preview(
         processed_lufs=after_metrics.integrated_lufs,
         before_peaks=_compute_waveform_peaks(raw_matched),
         after_peaks=_compute_waveform_peaks(proc_matched),
+        before_spectrum=_compute_spectrum_profile(raw_matched, sample_rate=sr),
+        after_spectrum=_compute_spectrum_profile(proc_matched, sample_rate=sr),
     )
