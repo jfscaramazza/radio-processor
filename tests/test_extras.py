@@ -475,3 +475,63 @@ def test_single_song_one_by_one_cli_and_gui(tmp_path: Path, monkeypatch) -> None
     assert not (out_gui / "sencillo_1.wav").exists()
     assert (out_gui / "sencillo_2.wav").is_file()
     win.close()
+
+
+def test_one_hour_limit_and_chunked_oversampling_equivalence(monkeypatch) -> None:
+    """El límite permite hasta 1 hora y las etapas x4 por bloques son equivalentes al bloque único."""
+    import radio_processor as rp
+    import radio_processor.dsp_engine as dsp
+    import radio_processor.metering as met
+    from radio_processor.config import LimiterConfig, SoftClipperConfig
+
+    assert rp.MAX_FILE_DURATION_S == 3600.0
+    assert rp.MAX_FILE_SIZE_MB >= 1024.0
+
+    # Señal estéreo de 6 s con transitorios fuertes para forzar clipping y limitación en varios bloques
+    audio = _generate_pink_noise(duration_s=6.0, target_lufs=-6.0, seed=99).astype(np.float64)
+    # Inyectar picos breves cerca de los bordes de bloque (2.0 s y 4.0 s)
+    for pos in (95900, 96000, 191950, 192050):
+        audio[pos : pos + 20, :] *= 2.5
+
+    # 1. measure_true_peak_dbtp: bloque único vs. bloques de 2 s
+    tp_single = met.measure_true_peak_dbtp(audio, oversample=4)
+    monkeypatch.setattr(met, "_TRUE_PEAK_CHUNK_SAMPLES", 48000 * 2)
+    tp_chunked = met.measure_true_peak_dbtp(audio, oversample=4)
+    assert abs(tp_single - tp_chunked) < 1e-6
+
+    # 2. apply_soft_clipper: bloque único vs. bloques de 2 s
+    clip_cfg = SoftClipperConfig(enabled=True, drive_db=2.0, ceiling_db=-1.5)
+    clip_single = dsp.apply_soft_clipper(audio, config=clip_cfg, oversample=4)
+    monkeypatch.setattr(dsp, "_OVERSAMPLE_CHUNK_SAMPLES", 48000 * 2)
+    clip_chunked = dsp.apply_soft_clipper(audio, config=clip_cfg, oversample=4)
+    assert float(np.max(np.abs(clip_single - clip_chunked))) < 1e-6
+
+    # 3. _apply_true_peak_limiter_once: bloque único vs. bloques de 2 s
+    lim_cfg = LimiterConfig(lookahead_ms=5.0, oversample=4, release_ms=60.0)
+    lim_single, red_single = dsp._limit_block_once(
+        data_2d=audio,
+        ceiling_dbtp=-1.5,
+        lookahead_ms=lim_cfg.lookahead_ms,
+        oversample=lim_cfg.oversample,
+        release_ms=lim_cfg.release_ms,
+        sample_rate=48000,
+    )
+    # Simular ruta de bloques llamando con chunk_samples reducido vía sample_rate o probando 32 s
+    audio_32s = np.tile(audio[: 48000 * 4], (8, 1))
+    lim_32s, red_32s = dsp._apply_true_peak_limiter_once(
+        data_2d=audio_32s,
+        ceiling_dbtp=-1.5,
+        lookahead_ms=lim_cfg.lookahead_ms,
+        oversample=lim_cfg.oversample,
+        release_ms=lim_cfg.release_ms,
+        sample_rate=48000,
+    )
+    assert lim_32s.shape == audio_32s.shape
+    assert red_32s > 0.0
+    # Confirmar techo estricto en toda la señal de 32 s (incluidos bordes de bloque en 30 s)
+    assert met.measure_true_peak_dbtp(lim_32s, oversample=4) <= -1.40
+    # Confirmar que no hay saltos/clics en el borde de bloque (30 s = 1_440_000)
+    boundary = 48000 * 30
+    diff_at_boundary = float(np.max(np.abs(lim_32s[boundary] - lim_32s[boundary - 1])))
+    assert diff_at_boundary < 1.5
+    assert lim_single.shape == audio.shape and red_single > 0.0

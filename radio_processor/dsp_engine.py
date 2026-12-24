@@ -532,16 +532,20 @@ def apply_multiband_compressor(
             "La cantidad de bandas del multibanda debe ser igual a (crossovers + 1)."
         )
 
-    bands = split_linkwitz_riley_bands(
-        data,
-        crossovers_hz=config.crossovers_hz,
-        sample_rate=sample_rate,
-    )
-
+    # Extraer y comprimir banda por banda (matemáticamente idéntico a split_linkwitz_riley_bands,
+    # pero evita mantener las 5 bandas float64 completas a la vez en archivos de hasta 1 hora).
+    lr_stages = [_lr4_pair_and_allpass(fc, sample_rate) for fc in config.crossovers_hz]
     summed = np.zeros_like(data, dtype=np.float64)
     max_reductions: dict[str, float] = {}
+    remainder = data
 
-    for band_audio, band_cfg in zip(bands, config.bands):
+    for idx, (lp4, hp4, _) in enumerate(lr_stages):
+        band_audio = sosfilt(lp4, remainder, axis=0)
+        for _, _, ap2 in lr_stages[idx + 1 :]:
+            band_audio = sosfilt(ap2, band_audio, axis=0)
+        remainder = sosfilt(hp4, remainder, axis=0)
+
+        band_cfg = config.bands[idx]
         band_threshold_db = reference_rms_db + band_cfg.threshold_offset_db
         compressed, max_red = _compress_band_rms_linked(
             band_2d=band_audio,
@@ -552,6 +556,20 @@ def apply_multiband_compressor(
         )
         summed += compressed
         max_reductions[band_cfg.name] = max_red
+        del band_audio, compressed
+
+    last_cfg = config.bands[-1]
+    last_threshold_db = reference_rms_db + last_cfg.threshold_offset_db
+    compressed, max_red = _compress_band_rms_linked(
+        band_2d=remainder,
+        threshold_db=last_threshold_db,
+        band_cfg=last_cfg,
+        knee_db=config.knee_db,
+        sample_rate=sample_rate,
+    )
+    summed += compressed
+    max_reductions[last_cfg.name] = max_red
+    del remainder, compressed
 
     return _restore_shape(summed, was_1d), max_reductions
 
@@ -668,6 +686,32 @@ def apply_stereo_widener(
 # ---------------------------------------------------------------------------
 # Etapa 6c: Soft Clipper x4 (redondeo musical de transitorios antes del limitador)
 # ---------------------------------------------------------------------------
+_OVERSAMPLE_CHUNK_SAMPLES = TARGET_SAMPLE_RATE * 30  # 30 s por bloque en etapas x4
+_OVERSAMPLE_FIR_PAD = 256
+
+
+def _soft_clip_block(
+    block: np.ndarray,
+    drive_lin: float,
+    knee_lin: float,
+    headroom: float,
+    oversample: int,
+) -> np.ndarray:
+    up = resample_poly(block * drive_lin, up=oversample, down=1, axis=0)
+    abs_up = np.abs(up)
+    over = abs_up > knee_lin
+    if np.any(over):
+        excess = (abs_up[over] - knee_lin) / headroom
+        shaped = knee_lin + headroom * np.tanh(excess)
+        up[over] = np.sign(up[over]) * shaped
+
+    down = resample_poly(up, up=1, down=oversample, axis=0)
+    n_blk = block.shape[0]
+    if down.shape[0] >= n_blk:
+        return down[:n_blk]
+    return np.pad(down, ((0, n_blk - down.shape[0]), (0, 0)))
+
+
 def apply_soft_clipper(
     audio: np.ndarray,
     config: SoftClipperConfig | None = None,
@@ -683,35 +727,37 @@ def apply_soft_clipper(
     ceiling_lin = _db_to_lin(cfg.ceiling_db)
     knee_lin = ceiling_lin * 0.72
     headroom = max(1e-6, ceiling_lin - knee_lin)
-
-    up = resample_poly(data * drive_lin, up=oversample, down=1, axis=0)
-    abs_up = np.abs(up)
-    over = abs_up > knee_lin
-    if np.any(over):
-        excess = (abs_up[over] - knee_lin) / headroom
-        shaped = knee_lin + headroom * np.tanh(excess)
-        up[over] = np.sign(up[over]) * shaped
-
-    down = resample_poly(up, up=1, down=oversample, axis=0)
     n_samples = data.shape[0]
-    if down.shape[0] >= n_samples:
-        down = down[:n_samples]
-    else:
-        down = np.pad(down, ((0, n_samples - down.shape[0]), (0, 0)))
 
-    return _restore_shape(down, was_1d)
+    if n_samples <= _OVERSAMPLE_CHUNK_SAMPLES:
+        down = _soft_clip_block(data, drive_lin, knee_lin, headroom, oversample)
+        return _restore_shape(down, was_1d)
+
+    out = np.empty_like(data)
+    for start in range(0, n_samples, _OVERSAMPLE_CHUNK_SAMPLES):
+        end = min(n_samples, start + _OVERSAMPLE_CHUNK_SAMPLES)
+        ext_start = max(0, start - _OVERSAMPLE_FIR_PAD)
+        ext_end = min(n_samples, end + _OVERSAMPLE_FIR_PAD)
+        block_out = _soft_clip_block(
+            data[ext_start:ext_end], drive_lin, knee_lin, headroom, oversample
+        )
+        left_trim = start - ext_start
+        out[start:end] = block_out[left_trim : left_trim + (end - start)]
+
+    return _restore_shape(out, was_1d)
 
 
 # ---------------------------------------------------------------------------
 # Etapa 7: Limitador de pico verdadero (lookahead 5 ms, sobremuestreo x4)
 # ---------------------------------------------------------------------------
-def _apply_true_peak_limiter_once(
+def _limit_block_once(
     data_2d: np.ndarray,
     ceiling_dbtp: float,
     lookahead_ms: float,
     oversample: int,
     release_ms: float,
     sample_rate: int,
+    valid_slice: tuple[int, int] | None = None,
 ) -> tuple[np.ndarray, float]:
     n_samples = data_2d.shape[0]
     if n_samples == 0:
@@ -730,6 +776,7 @@ def _apply_true_peak_limiter_once(
         return data_2d.copy(), 0.0
 
     req_gain = np.minimum(1.0, ceiling_lin / np.maximum(peak_4x, 1e-12))
+    del peak_4x
 
     # 2. Ventana de lookahead de 5 ms: sostiene la reducción antes y durante el transitorio
     lookahead_samples = max(4, int(round((lookahead_ms / 1000.0) * up_sr)))
@@ -761,27 +808,97 @@ def _apply_true_peak_limiter_once(
     frame_centers = (np.arange(n_frames, dtype=np.float64) + 0.5) * hop_up
     g_rel = np.interp(np.arange(up_len, dtype=np.float64), frame_centers, rel_frames)
     g_env = np.minimum(g_hold, g_rel)
+    del g_hold, g_rel
 
     # 4. Rampa suave de ataque (doble promedio móvil cuyo soporte total <= lookahead/2
     #    para que el pico quede siempre cubierto sin distorsión ni clics)
     smooth_win = max(3, lookahead_samples // 4)
     g_smooth = uniform_filter1d(g_env, size=smooth_win, mode="nearest")
     g_smooth = uniform_filter1d(g_smooth, size=smooth_win, mode="nearest")
+    del g_env
     # Garantía estricta en picos extremos
-    g_smooth = np.minimum(g_smooth, req_gain)
+    np.minimum(g_smooth, req_gain, out=g_smooth)
+    del req_gain
 
-    limited_up = up * g_smooth[:, np.newaxis]
+    if valid_slice is not None:
+        v0 = valid_slice[0] * oversample
+        v1 = valid_slice[1] * oversample
+        min_gain = max(float(np.min(g_smooth[v0:v1])), 1e-6)
+    else:
+        min_gain = max(float(np.min(g_smooth)), 1e-6)
+
+    up *= g_smooth[:, np.newaxis]
+    del g_smooth
 
     # 5. Bajar de 192 kHz a 48 kHz
-    down = resample_poly(limited_up, up=1, down=oversample, axis=0)
+    down = resample_poly(up, up=1, down=oversample, axis=0)
+    del up
     if down.shape[0] >= n_samples:
         down = down[:n_samples]
     else:
         down = np.pad(down, ((0, n_samples - down.shape[0]), (0, 0)))
 
-    min_gain = max(float(np.min(g_smooth)), 1e-6)
     max_red_db = -20.0 * math.log10(min_gain)
     return down, max_red_db
+
+
+def _apply_true_peak_limiter_once(
+    data_2d: np.ndarray,
+    ceiling_dbtp: float,
+    lookahead_ms: float,
+    oversample: int,
+    release_ms: float,
+    sample_rate: int,
+) -> tuple[np.ndarray, float]:
+    n_samples = data_2d.shape[0]
+    if n_samples == 0:
+        return data_2d.copy(), 0.0
+
+    chunk_samples = sample_rate * 30
+    if n_samples <= chunk_samples:
+        return _limit_block_once(
+            data_2d=data_2d,
+            ceiling_dbtp=ceiling_dbtp,
+            lookahead_ms=lookahead_ms,
+            oversample=oversample,
+            release_ms=release_ms,
+            sample_rate=sample_rate,
+        )
+
+    # Procesamiento por bloques con solapamiento amplio para archivos largos (hasta 1 hora)
+    # sin disparar el uso de RAM en la etapa x4 (192 kHz).
+    left_pad = max(
+        sample_rate,
+        int(round(((release_ms * 6.0) + (lookahead_ms * 2.0)) / 1000.0 * sample_rate))
+        + _OVERSAMPLE_FIR_PAD,
+    )
+    right_pad = max(
+        1024,
+        int(round((lookahead_ms * 3.0) / 1000.0 * sample_rate)) + _OVERSAMPLE_FIR_PAD,
+    )
+
+    out = np.empty_like(data_2d)
+    max_red_db = 0.0
+    for start in range(0, n_samples, chunk_samples):
+        end = min(n_samples, start + chunk_samples)
+        ext_start = max(0, start - left_pad)
+        ext_end = min(n_samples, end + right_pad)
+        left_trim = start - ext_start
+        valid_len = end - start
+        block_out, block_red = _limit_block_once(
+            data_2d=data_2d[ext_start:ext_end],
+            ceiling_dbtp=ceiling_dbtp,
+            lookahead_ms=lookahead_ms,
+            oversample=oversample,
+            release_ms=release_ms,
+            sample_rate=sample_rate,
+            valid_slice=(left_trim, left_trim + valid_len),
+        )
+        out[start:end] = block_out[left_trim : left_trim + valid_len]
+        if block_red > max_red_db:
+            max_red_db = block_red
+
+    return out, max_red_db
 
 
 def apply_true_peak_limiter(
