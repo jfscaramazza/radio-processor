@@ -504,6 +504,7 @@ class RadioProcessorWindow(QMainWindow):
         super().__init__()
         self.setWindowTitle(f"Radio Processor v{__version__} — Suite Broadcast Offline")
         self.resize(1120, 860)
+        self.setAcceptDrops(True)
         self.setStyleSheet(_DARK_STYLESHEET)
 
         assets = get_assets_dir()
@@ -763,6 +764,16 @@ class RadioProcessorWindow(QMainWindow):
         )
         self.btn_process.clicked.connect(self._start_processing)
 
+        self.btn_process_one = QPushButton("Procesar solo esta (1 a 1)")
+        self.btn_process_one.setMinimumHeight(36)
+        self.btn_process_one.setEnabled(False)
+        self.btn_process_one.setToolTip("Procesa únicamente la canción seleccionada en la tabla")
+        self.btn_process_one.setStyleSheet(
+            "QPushButton:enabled { background-color: #065f46; border-color: #10b981; color: #ecfdf5; font-weight: 600; }"
+            "QPushButton:hover:enabled { background-color: #059669; }"
+        )
+        self.btn_process_one.clicked.connect(self._start_single_processing)
+
         self.btn_cancel = QPushButton("Detener")
         self.btn_cancel.setMinimumHeight(36)
         self.btn_cancel.setEnabled(False)
@@ -788,6 +799,7 @@ class RadioProcessorWindow(QMainWindow):
         self.btn_open_csv.clicked.connect(self._open_csv_report)
 
         action_row.addWidget(self.btn_process)
+        action_row.addWidget(self.btn_process_one)
         action_row.addWidget(self.btn_cancel)
         action_row.addWidget(self.btn_add_files)
         action_row.addWidget(self.btn_sel_all)
@@ -1272,6 +1284,7 @@ class RadioProcessorWindow(QMainWindow):
 
     def _set_controls_running(self, running: bool) -> None:
         self.btn_process.setEnabled(not running)
+        self.btn_process_one.setEnabled(not running and self._selected_audio_path() is not None)
         self.btn_cancel.setEnabled(running)
         self.btn_add_files.setEnabled(not running)
         self.btn_sel_all.setEnabled(not running)
@@ -1298,19 +1311,46 @@ class RadioProcessorWindow(QMainWindow):
         self.workers_spin.setEnabled(not running)
 
     def _start_processing(self) -> None:
-        in_raw = self.input_edit.text().strip()
+        if not self._files and self.input_edit.text().strip():
+            self._scan_input_folder()
+
+        selected_pairs = self._selected_rows_for_processing()
+        if not selected_pairs:
+            QMessageBox.information(
+                self,
+                "Sin canciones seleccionadas",
+                "Marca al menos una canción en la lista (o agrega archivos individuales) para procesarla.",
+            )
+            return
+        self._launch_processing_pairs(selected_pairs)
+
+    def _start_single_processing(self) -> None:
+        rows = self.table.selectionModel().selectedRows()
+        if not rows:
+            QMessageBox.information(
+                self,
+                "Ninguna canción elegida",
+                "Haz clic sobre una canción en la tabla para procesarla individualmente.",
+            )
+            return
+        row = rows[0].row()
+        if not (0 <= row < len(self._files)):
+            return
+        self._launch_processing_pairs([(row, self._files[row])])
+
+    def _launch_processing_pairs(self, selected_pairs: list[tuple[int, Path]]) -> None:
         out_raw = self.output_edit.text().strip()
-        if not in_raw or not out_raw:
+        if not out_raw:
             QMessageBox.warning(
-                self, "Faltan carpetas", "Debes seleccionar la carpeta de entrada y la de salida."
+                self, "Falta carpeta de salida", "Debes seleccionar la carpeta de salida."
             )
             return
 
-        in_dir = Path(in_raw)
+        selected_files = [p for _row, p in selected_pairs]
+        in_raw = self.input_edit.text().strip()
+        in_dir = Path(in_raw) if in_raw and Path(in_raw).is_dir() else selected_files[0].parent
         out_dir = Path(out_raw)
-        if not in_dir.is_dir():
-            QMessageBox.warning(self, "Carpeta inválida", "La carpeta de entrada no existe.")
-            return
+
         if in_dir.resolve() == out_dir.resolve():
             QMessageBox.warning(
                 self,
@@ -1319,26 +1359,12 @@ class RadioProcessorWindow(QMainWindow):
             )
             return
 
-        if not self._files:
-            self._scan_input_folder()
-
-        selected_pairs = self._selected_rows_for_processing()
-        if not selected_pairs:
-            QMessageBox.information(
-                self,
-                "Sin canciones seleccionadas",
-                "Marca al menos una canción en la lista para procesarla.",
-            )
-            return
-
         preset = self._effective_preset()
         if not preset:
             QMessageBox.warning(self, "Preset inválido", "Selecciona un preset válido.")
             return
 
-        selected_files = [p for _row, p in selected_pairs]
         row_lookup = {p.resolve(): row for row, p in selected_pairs}
-        # Incluir también clave sin resolver por si acaso
         for row, p in selected_pairs:
             row_lookup[p] = row
 
@@ -1469,6 +1495,7 @@ class RadioProcessorWindow(QMainWindow):
     def _on_table_selection_changed(self) -> None:
         path = self._selected_audio_path()
         has_sel = path is not None
+        self.btn_process_one.setEnabled(has_sel and self._batch_thread is None)
         self.btn_analyze_song.setEnabled(has_sel)
         self.btn_listen_before.setEnabled(has_sel)
         self.btn_listen_after.setEnabled(has_sel)
@@ -1614,6 +1641,46 @@ class RadioProcessorWindow(QMainWindow):
     def _on_player_state_changed(self, state: QMediaPlayer.PlaybackState) -> None:
         if state == QMediaPlayer.PlaybackState.StoppedState:
             self.btn_stop_preview.setEnabled(False)
+
+    def dragEnterEvent(self, event) -> None:  # noqa: N802
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
+        else:
+            super().dragEnterEvent(event)
+
+    def dropEvent(self, event) -> None:  # noqa: N802
+        urls = event.mimeData().urls()
+        if not urls:
+            return
+        dropped_paths = [Path(u.toLocalFile()) for u in urls if u.isLocalFile()]
+        audio_files: list[Path] = []
+        for p in dropped_paths:
+            if p.is_dir():
+                self.input_edit.setText(str(p))
+                audio_files.extend(discover_audio_files(p, recursive=self.chk_recursive.isChecked()))
+            elif p.is_file() and p.suffix.lower() in SUPPORTED_INPUT_EXTENSIONS:
+                audio_files.append(p)
+
+        if not audio_files:
+            return
+
+        if not self.input_edit.text().strip():
+            self.input_edit.setText(str(audio_files[0].parent))
+
+        existing = set(self._files)
+        merged = list(self._files)
+        for p in audio_files:
+            if p not in existing:
+                merged.append(p)
+                existing.add(p)
+
+        self._files = merged[:MAX_BATCH_FILES]
+        in_raw = self.input_edit.text().strip()
+        base = Path(in_raw) if in_raw and Path(in_raw).is_dir() else None
+        self._populate_table_from_files(base)
+        self.table.selectRow(len(self._files) - 1)
+        self.statusBar().showMessage(f"{len(self._files)} archivos en lista.")
+        event.acceptProposedAction()
 
     def closeEvent(self, event) -> None:  # noqa: N802
         self._player.stop()

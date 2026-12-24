@@ -211,6 +211,72 @@ def test_selective_folder_processing_and_spectrum_analyzer(tmp_path: Path, monke
     win.close()
 
 
+def test_single_song_one_by_one_cli_and_gui(tmp_path: Path, monkeypatch) -> None:
+    """Permite procesar canciones una a una tanto desde CLI como desde el botón 1 a 1 de la UI."""
+    from PySide6.QtCore import QCoreApplication
+    from PySide6.QtWidgets import QMessageBox
+    from radio_processor.batch import process_single_file
+    from radio_processor.cli import main as cli_main
+    from radio_processor.metering import measure_file
+
+    monkeypatch.setattr(QMessageBox, "information", lambda *args, **kwargs: QMessageBox.StandardButton.Ok)
+    monkeypatch.setattr(QMessageBox, "warning", lambda *args, **kwargs: QMessageBox.StandardButton.Ok)
+
+    binaries = find_ffmpeg_binaries()
+    in_dir = tmp_path / "sueltas"
+    out_cli = tmp_path / "out_cli"
+    out_gui = tmp_path / "out_gui"
+    in_dir.mkdir()
+
+    song_1 = in_dir / "sencillo_1.wav"
+    song_2 = in_dir / "sencillo_2.wav"
+    _write_wav_pcm16(song_1, _generate_pink_noise(duration_s=4.0, target_lufs=-24.0, seed=31))
+    _write_wav_pcm16(song_2, _generate_pink_noise(duration_s=4.0, target_lufs=-21.0, seed=32))
+
+    # 1. CLI directo con un solo archivo en -i
+    code = cli_main(["-i", str(song_1), "-o", str(out_cli), "--suffix"])
+    assert code == 0
+    out_file_cli = out_cli / "sencillo_1_RADIO.wav"
+    assert out_file_cli.is_file()
+    assert (out_cli / "reporte_radio.csv").is_file()
+    m = measure_file(out_file_cli, binaries)
+    assert -14.5 <= m.integrated_lufs <= -13.5
+
+    # 2. Backend process_single_file
+    res, _ = process_single_file(
+        input_file=song_2,
+        output_dir=out_cli,
+        preset=get_preset("Radio Streaming"),
+        binaries=binaries,
+    )
+    assert res.status == "listo"
+    assert (out_cli / "sencillo_2.wav").is_file()
+
+    # 3. GUI: con ambas canciones marcadas, 'Procesar solo esta (1 a 1)' procesa solo la fila seleccionada
+    app = QApplication.instance() or QApplication([])
+    win = RadioProcessorWindow()
+    win.input_edit.setText(str(in_dir))
+    win.output_edit.setText(str(out_gui))
+    win._scan_input_folder()
+    assert win.table.rowCount() == 2
+
+    win.table.selectRow(1)  # seleccionar solo sencillo_2.wav
+    assert win.btn_process_one.isEnabled()
+    win._start_single_processing()
+
+    for _ in range(300):
+        QCoreApplication.processEvents()
+        if win._batch_thread is None and win.btn_process.isEnabled():
+            break
+        app.thread().msleep(50)
+
+    assert win.table.item(0, 1).text() == "pendiente"
+    assert win.table.item(1, 1).text() == "listo"
+    assert not (out_gui / "sencillo_1.wav").exists()
+    assert (out_gui / "sencillo_2.wav").is_file()
+    win.close()
+
+
 def test_safety_limits_reject_oversized_batch_and_long_files(tmp_path: Path, monkeypatch) -> None:
     """Los límites de seguridad evitan colapsos por lotes gigantes o archivos enormes."""
     import pytest
@@ -342,4 +408,70 @@ def test_selective_folder_processing_and_spectrum_analyzer(tmp_path: Path, monke
     assert win.table.item(1, 1).text() == "pendiente"
     assert (out_dir / "tema_1.wav").is_file()
     assert not (out_dir / "tema_2.wav").exists()
+    win.close()
+
+
+def test_single_song_one_by_one_cli_and_gui(tmp_path: Path, monkeypatch) -> None:
+    """Permite procesar canciones una a una tanto desde CLI como desde el botón 1 a 1 de la UI."""
+    from PySide6.QtCore import QCoreApplication
+    from PySide6.QtWidgets import QMessageBox
+    from radio_processor.batch import process_single_file
+    from radio_processor.cli import main as cli_main
+    from radio_processor.metering import measure_file
+
+    monkeypatch.setattr(QMessageBox, "information", lambda *args, **kwargs: QMessageBox.StandardButton.Ok)
+    monkeypatch.setattr(QMessageBox, "warning", lambda *args, **kwargs: QMessageBox.StandardButton.Ok)
+
+    binaries = find_ffmpeg_binaries()
+    in_dir = tmp_path / "sueltas"
+    out_cli = tmp_path / "out_cli"
+    out_gui = tmp_path / "out_gui"
+    in_dir.mkdir()
+
+    song_1 = in_dir / "sencillo_1.wav"
+    song_2 = in_dir / "sencillo_2.wav"
+    _write_wav_pcm16(song_1, _generate_pink_noise(duration_s=4.0, target_lufs=-24.0, seed=31))
+    _write_wav_pcm16(song_2, _generate_pink_noise(duration_s=4.0, target_lufs=-21.0, seed=32))
+
+    # 1. CLI directo con un solo archivo en -i
+    code = cli_main(["-i", str(song_1), "-o", str(out_cli), "--suffix"])
+    assert code == 0
+    out_file_cli = out_cli / "sencillo_1_RADIO.wav"
+    assert out_file_cli.is_file()
+    assert (out_cli / "reporte_radio.csv").is_file()
+    m = measure_file(out_file_cli, binaries)
+    assert -14.5 <= m.integrated_lufs <= -13.5
+
+    # 2. Backend process_single_file
+    res, _ = process_single_file(
+        input_file=song_2,
+        output_dir=out_cli,
+        preset=get_preset("Radio Streaming"),
+        binaries=binaries,
+    )
+    assert res.status == "listo"
+    assert (out_cli / "sencillo_2.wav").is_file()
+
+    # 3. GUI: con ambas canciones marcadas, 'Procesar solo esta (1 a 1)' procesa solo la fila seleccionada
+    app = QApplication.instance() or QApplication([])
+    win = RadioProcessorWindow()
+    win.input_edit.setText(str(in_dir))
+    win.output_edit.setText(str(out_gui))
+    win._scan_input_folder()
+    assert win.table.rowCount() == 2
+
+    win.table.selectRow(1)  # seleccionar solo sencillo_2.wav
+    assert win.btn_process_one.isEnabled()
+    win._start_single_processing()
+
+    for _ in range(300):
+        QCoreApplication.processEvents()
+        if win._batch_thread is None and win.btn_process.isEnabled():
+            break
+        app.thread().msleep(50)
+
+    assert win.table.item(0, 1).text() == "pendiente"
+    assert win.table.item(1, 1).text() == "listo"
+    assert not (out_gui / "sencillo_1.wav").exists()
+    assert (out_gui / "sencillo_2.wav").is_file()
     win.close()

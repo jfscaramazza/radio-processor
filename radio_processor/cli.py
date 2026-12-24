@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 from . import DEFAULT_SUFFIX, SUPPORTED_OUTPUT_FORMATS, __version__
-from .batch import process_folder
+from .batch import process_folder, process_single_file
 from .config import SUPPORTED_ENGINES, FileResult, ProcessingOptions, get_preset, load_presets
 
 
@@ -31,7 +31,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--input",
         dest="input_dir",
         type=Path,
-        help="Carpeta con los archivos de música originales.",
+        help="Carpeta o archivo individual de música original.",
     )
     parser.add_argument(
         "-o",
@@ -133,24 +133,43 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         preset = get_preset(args.preset, presets_path=args.presets_file)
-        options = ProcessingOptions(
-            input_dir=args.input_dir,
-            output_dir=args.output_dir,
-            preset=preset,
-            output_format=args.output_format,
-            add_suffix=args.suffix,
-            recursive=args.recursive,
-            workers=args.workers,
-            ffmpeg_path=args.ffmpeg_path,
-            engine=args.engine,
-        )
-        print(
-            f"Procesando '{options.input_dir}' -> '{options.output_dir}' | "
-            f"Motor: {options.engine} | "
-            f"Preset: {preset.name} ({preset.target_lufs:.1f} LUFS / {preset.true_peak_dbtp:.1f} dBTP) | "
-            f"Formato: {options.output_format}"
-        )
-        results, report_path = process_folder(options, on_file_done=_print_progress)
+        if args.input_dir.is_file():
+            print(
+                f"Procesando archivo '{args.input_dir.name}' -> '{args.output_dir}' | "
+                f"Motor: {args.engine} | "
+                f"Preset: {preset.name} ({preset.target_lufs:.1f} LUFS / {preset.true_peak_dbtp:.1f} dBTP) | "
+                f"Formato: {args.output_format}"
+            )
+            res, report_path = process_single_file(
+                input_file=args.input_dir,
+                output_dir=args.output_dir,
+                preset=preset,
+                output_format=args.output_format,
+                add_suffix=args.suffix,
+                engine=args.engine,
+                ffmpeg_path=args.ffmpeg_path,
+            )
+            _print_progress(1, 1, res)
+            results = [res]
+        else:
+            options = ProcessingOptions(
+                input_dir=args.input_dir,
+                output_dir=args.output_dir,
+                preset=preset,
+                output_format=args.output_format,
+                add_suffix=args.suffix,
+                recursive=args.recursive,
+                workers=args.workers,
+                ffmpeg_path=args.ffmpeg_path,
+                engine=args.engine,
+            )
+            print(
+                f"Procesando '{options.input_dir}' -> '{options.output_dir}' | "
+                f"Motor: {options.engine} | "
+                f"Preset: {preset.name} ({preset.target_lufs:.1f} LUFS / {preset.true_peak_dbtp:.1f} dBTP) | "
+                f"Formato: {options.output_format}"
+            )
+            results, report_path = process_folder(options, on_file_done=_print_progress)
     except Exception as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1

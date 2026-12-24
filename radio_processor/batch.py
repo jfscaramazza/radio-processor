@@ -194,3 +194,60 @@ def process_folder(
     ordered_results = [results_by_index[i] for i in range(total)]
     report_path = write_csv_report(ordered_results, output_dir)
     return ordered_results, report_path
+
+
+def process_single_file(
+    input_file: Path,
+    output_dir: Path,
+    preset,
+    output_format: str = "same",
+    add_suffix: bool = False,
+    suffix: str = "_RADIO",
+    engine: str = "dsp",
+    ffmpeg_path: str | None = None,
+    binaries: FFmpegBinaries | None = None,
+    on_stage: Callable[[int, str], None] | None = None,
+) -> tuple[FileResult, Path]:
+    """Procesa una sola canción a una carpeta de salida y genera/actualiza reporte_radio.csv."""
+    src = input_file.resolve()
+    if not src.is_file():
+        raise FileNotFoundError(f"El archivo no existe: {input_file}")
+    if src.suffix.lower() not in SUPPORTED_INPUT_EXTENSIONS:
+        raise ValueError(f"Formato no soportado: {src.suffix}")
+
+    out_dir = output_dir.resolve()
+    if src.parent == out_dir and not add_suffix and output_format == "same":
+        raise ValueError(
+            "La carpeta de salida coincide con la del archivo original; "
+            "elige otra carpeta o activa el sufijo _RADIO para no sobrescribirlo."
+        )
+
+    ffmpeg_bins = binaries or find_ffmpeg_binaries(ffmpeg_path)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    if engine == "dsp":
+        res = process_file_phase2(
+            input_path=src,
+            input_root=src.parent,
+            output_root=out_dir,
+            preset=preset,
+            output_format=output_format,
+            add_suffix=add_suffix,
+            suffix=suffix,
+            binaries=ffmpeg_bins,
+            on_stage=on_stage,
+        )
+    else:
+        res = process_file_phase1(
+            input_path=src,
+            input_root=src.parent,
+            output_root=out_dir,
+            preset=preset,
+            output_format=output_format,
+            add_suffix=add_suffix,
+            suffix=suffix,
+            binaries=ffmpeg_bins,
+        )
+
+    report_path = write_csv_report([res], out_dir)
+    return res, report_path

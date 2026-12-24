@@ -95,8 +95,11 @@ def build_output_path(
     add_suffix: bool,
     suffix: str,
 ) -> Path:
-    """Calcula la ruta de salida conservando subcarpetas relativas y nombre."""
-    rel_parent = input_path.parent.relative_to(input_root)
+    """Calcula la ruta de salida conservando subcarpetas relativas (o en raíz si viene de otra ruta)."""
+    try:
+        rel_parent = input_path.parent.relative_to(input_root)
+    except ValueError:
+        rel_parent = Path(".")
     ext = resolve_output_extension(input_path, output_format)
     stem = f"{input_path.stem}{suffix}" if add_suffix else input_path.stem
     return output_root / rel_parent / f"{stem}{ext}"
